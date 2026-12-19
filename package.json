@@ -1,0 +1,11 @@
+{
+  "name": "relay-bridge-tests",
+  "private": true,
+  "description": "Tests for the JavaScript bridge injected into Google Messages for Web",
+  "scripts": {
+    "test": "node --test tests/bridge.test.cjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0"
+  }
+}

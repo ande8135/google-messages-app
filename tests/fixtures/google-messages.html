@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- Minimal stand-in for Google Messages for Web, matching the markup bridge.js expects. -->
+<html>
+<body>
+  <mws-conversations-list>
+    <a href="/web/conversations/new" data-e2e-start-button>Start chat</a>
+    <nav id="list"></nav>
+  </mws-conversations-list>
+  <main id="main"></main>
+  <script>
+    const convs = {
+      '101': { name: 'Ada Lovelace', unread: true, msgs: [
+        { id: 'm1', out: false, text: 'Hi there' },
+        { id: 'm2', out: true, text: 'Hello Ada', status: 'Read' },
+        { id: 'm3', out: false, text: 'Lunch tomorrow?' },
+      ]},
+      '202': { name: 'Grace Hopper', unread: false, msgs: [{ id: 'g1', out: true, text: 'See you soon' }] },
+    };
+    const lastText = (c) => c.msgs.at(-1);
+    function renderList() {
+      document.getElementById('list').innerHTML = Object.entries(convs).map(([id, c]) => `
+        <mws-conversation-list-item>
+          <a class="list-item ${c.unread ? 'unread' : ''}" href="/web/conversations/${id}">
+            <mws-avatar><img src="https://lh3.googleusercontent.com/${id}.png"></mws-avatar>
+            <h2 class="name">${c.name}</h2>
+            <mws-conversation-snippet>${lastText(c).out ? 'You: ' : ''}${lastText(c).text}</mws-conversation-snippet>
+            <mws-relative-timestamp>2:45 PM</mws-relative-timestamp>
+          </a>
+        </mws-conversation-list-item>`).join('');
+    }
+    function renderThread() {
+      const m = location.pathname.match(/conversations\/(\w+)/);
+      const main = document.getElementById('main');
+      if (!m || !convs[m[1]]) { main.innerHTML = ''; return; }
+      const c = convs[m[1]];
+      c.unread = false;
+      main.innerHTML = `
+        <mws-conversation-header><h2>${c.name}</h2></mws-conversation-header>
+        <div class="scroller" style="overflow-y:auto;height:100px">
+          <mws-tombstone-message-wrapper>Today 2:40 PM</mws-tombstone-message-wrapper>
+          ${c.msgs.map((x) => `
+            <mws-message-wrapper msg-id="${x.id}" is-outgoing="${x.out}">
+              <mws-text-message-part><div class="text-msg-content">${x.text}</div></mws-text-message-part>
+              ${x.img ? `<mws-image-message-part><img src="${x.img}"></mws-image-message-part>` : ''}
+              ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}
+            </mws-message-wrapper>`).join('')}
+          <div style="height:400px"></div>
+        </div>
+        <mws-message-compose>
+          <textarea class="input"></textarea>
+          <input type="file" multiple>
+          <mws-message-send-button><button disabled>Send</button></mws-message-send-button>
+        </mws-message-compose>`;
+      const ta = main.querySelector('textarea');
+      const btn = main.querySelector('button');
+      // Like Angular: the button only enables after an input event.
+      ta.addEventListener('input', () => { btn.disabled = !ta.value.trim(); });
+      main.querySelector('input[type=file]').addEventListener('change', (e) => {
+        window.__attached = [...e.target.files].map((f) => `${f.name}:${f.type}:${f.size}`);
+        btn.disabled = false;
+      });
+      btn.addEventListener('click', () => {
+        c.msgs.push({ id: 'm' + Date.now(), out: true, text: ta.value || '[attachment]' });
+        ta.value = '';
+        btn.disabled = true;
+        render();
+      });
+      renderList();
+    }
+    function render() { renderList(); renderThread(); }
+    function route() {
+      if (location.pathname.endsWith('/conversations/new')) {
+        document.getElementById('main').innerHTML = `<mw-contact-chips-input><input></mw-contact-chips-input><div id="sug"></div>`;
+        const input = document.querySelector('mw-contact-chips-input input');
+        input.addEventListener('input', () => {
+          document.getElementById('sug').innerHTML = `<mw-contact-selector-button><button>Send to ${input.value}</button></mw-contact-selector-button>`;
+          document.querySelector('#sug button').addEventListener('click', () => {
+            convs['303'] = { name: input.value, unread: false, msgs: [] };
+            history.pushState({}, '', '/web/conversations/303');
+            render();
+          });
+        });
+        return;
+      }
+      render();
+    }
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a[href]');
+      if (!a) return;
+      e.preventDefault();
+      history.pushState({}, '', a.getAttribute('href'));
+      route();
+    });
+    window.addEventListener('popstate', route);
+    window.simulateIncoming = (id, text) => { convs[id].msgs.push({ id: 'in' + Date.now(), out: false, text }); convs[id].unread = true; render(); };
+    route();
+  </script>
+</body>
+</html>

@@ -1,0 +1,145 @@
+// Exercises Resources/bridge.js against a mock Google Messages page in Chromium.
+// Run: node --test tests/
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const BRIDGE = fs.readFileSync(path.join(__dirname, '..', 'Resources', 'bridge.js'), 'utf8');
+const FIXTURE = fs.readFileSync(path.join(__dirname, 'fixtures', 'google-messages.html'), 'utf8');
+
+let browser;
+let page;
+let events;
+
+before(async () => {
+  browser = await chromium.launch();
+});
+after(async () => browser?.close());
+
+async function load(url = 'https://messages.google.com/web/conversations') {
+  page = await browser.newPage();
+  events = [];
+  await page.exposeFunction('__post', (s) => events.push(JSON.parse(s)));
+  await page.addInitScript(() => {
+    window.webkit = { messageHandlers: { relay: { postMessage: (s) => window.__post(s) } } };
+  });
+  await page.route('https://lh3.googleusercontent.com/**', (route) => route.abort());
+  await page.route('https://messages.google.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: FIXTURE })
+  );
+  await page.goto(url);
+  await page.addScriptTag({ content: BRIDGE });
+}
+
+const latest = (type) => [...events].reverse().find((e) => e.type === type)?.payload;
+const settle = () => page.waitForTimeout(400);
+
+test('reports ready phase and scrapes the conversation list', async () => {
+  await load();
+  await settle();
+  assert.equal(latest('phase').phase, 'ready');
+  const convs = latest('conversations');
+  assert.equal(convs.length, 2);
+  assert.deepEqual(convs[0], {
+    id: '101',
+    name: 'Ada Lovelace',
+    snippet: 'Lunch tomorrow?',
+    timestamp: '2:45 PM',
+    unread: true,
+    fromMe: false,
+    isGroup: false,
+    avatarURL: 'https://lh3.googleusercontent.com/101.png',
+  });
+  assert.equal(convs[1].fromMe, true);
+  await page.close();
+});
+
+test('opens a conversation and scrapes the thread', async () => {
+  await load();
+  assert.equal(await page.evaluate(() => window.__relay.openConversation('101')), true);
+  await settle();
+  const thread = latest('thread');
+  assert.equal(thread.conversationId, '101');
+  assert.equal(thread.title, 'Ada Lovelace');
+  assert.equal(thread.canSend, true);
+  assert.deepEqual(thread.messages.map((m) => [m.kind, m.text, m.outgoing]), [
+    ['separator', 'Today 2:40 PM', false],
+    ['message', 'Hi there', false],
+    ['message', 'Hello Ada', true],
+    ['message', 'Lunch tomorrow?', false],
+  ]);
+  assert.equal(thread.messages[2].status, 'Read');
+  assert.equal(thread.messages[1].id, 'm1');
+  await page.close();
+});
+
+test('sends a message through the composer', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.sendMessage('202', 'Typed from Relay ✨'));
+  await settle();
+  const thread = latest('thread');
+  assert.equal(thread.conversationId, '202');
+  const lastMsg = thread.messages.at(-1);
+  assert.equal(lastMsg.text, 'Typed from Relay ✨');
+  assert.equal(lastMsg.outgoing, true);
+  assert.equal(latest('conversations').find((c) => c.id === '202').snippet, 'You: Typed from Relay ✨');
+  await page.close();
+});
+
+test('detects incoming messages as unread list changes', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  await page.evaluate(() => window.simulateIncoming('202', 'Are you there?'));
+  await settle();
+  const grace = latest('conversations').find((c) => c.id === '202');
+  assert.equal(grace.unread, true);
+  assert.equal(grace.snippet, 'Are you there?');
+  assert.equal(grace.fromMe, false);
+  await page.close();
+});
+
+test('attaches files via the hidden file input', async () => {
+  await load();
+  const b64 = Buffer.from('hello').toString('base64');
+  await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'a.txt', type: 'text/plain', base64: b }]), b64);
+  assert.deepEqual(await page.evaluate(() => window.__attached), ['a.txt:text/plain:5']);
+  await page.evaluate(() => window.__relay.sendMessage('101', ''));
+  await settle();
+  assert.equal(latest('thread').messages.at(-1).text, '[attachment]');
+  await page.close();
+});
+
+test('starts a new conversation', async () => {
+  await load();
+  const id = await page.evaluate(() => window.__relay.startConversation('+1 555 0100'));
+  assert.equal(id, '303');
+  await page.close();
+});
+
+test('only posts when something changed', async () => {
+  await load();
+  await settle();
+  const count = events.length;
+  await page.evaluate(() => document.body.setAttribute('data-x', '1'));
+  await page.evaluate(() => window.__relay.flush());
+  await settle();
+  assert.equal(events.length, count);
+  await page.close();
+});
+
+test('reports auth phase off messages.google.com', async () => {
+  page = await browser.newPage();
+  events = [];
+  await page.exposeFunction('__post', (s) => events.push(JSON.parse(s)));
+  await page.addInitScript(() => {
+    window.webkit = { messageHandlers: { relay: { postMessage: (s) => window.__post(s) } } };
+  });
+  await page.route('https://accounts.google.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<p>sign in</p>' }));
+  await page.goto('https://accounts.google.com/signin');
+  await page.addScriptTag({ content: BRIDGE });
+  await settle();
+  assert.equal(latest('phase').phase, 'auth');
+  await page.close();
+});

@@ -1,0 +1,136 @@
+# Relay
+
+A native macOS messaging app for your Android phone's texts, built on
+[Google Messages for Web](https://messages.google.com/web). It looks and works like
+Apple Messages: a sidebar of conversations, iMessage-style bubbles, native
+notifications with inline reply, a Dock badge, and a menu bar item. It runs as its
+own app, not as a browser tab.
+
+## Why native Swift (and not Electron)
+
+| | Relay (SwiftUI + WKWebView) | Typical Electron wrapper |
+|---|---|---|
+| Engine | System WebKit, shared with Safari | Bundled Chromium (~150 MB+) |
+| Binary | Compiled for Apple Silicon (arm64) | JS + Chromium |
+| Idle memory | Roughly 80–150 MB | Roughly 300–600 MB |
+| UI | Native AppKit/SwiftUI controls and materials | HTML pretending to be native |
+| Notifications | `UserNotifications` with inline reply | HTML5 notifications |
+
+## How it works
+
+```
+┌──────────────────────── Relay.app ────────────────────────┐
+│ SwiftUI UI (sidebar, bubbles, composer, notifications)    │
+│        ▲ JSON snapshots              │ async commands      │
+│        │ (webkit.messageHandlers)    ▼ (callAsyncJavaScript)│
+│  bridge.js ── injected into ──► hidden WKWebView           │
+│                                 messages.google.com/web    │
+└────────────────────────────────────────────────────────────┘
+```
+
+* **`Resources/bridge.js`** watches the Google Messages page with a debounced
+  `MutationObserver`. It posts compact JSON to Swift only when something changed:
+  the connection phase, the conversation list, and the open thread. It also exposes
+  commands: `openConversation`, `sendMessage`, `attachFiles`, `startConversation`,
+  `fetchImage` and `loadOlder`.
+* **`MessagesBridge.swift`** owns the long-lived `WKWebView`. It uses a persistent
+  website data store, so you pair once. Its scheduling policy keeps the page running
+  while the window is hidden or closed, and its user agent is Safari-compatible.
+* **`MessagesStore.swift`** is the `@Observable` app state. It also detects new
+  incoming messages (a conversation's snippet changes or it becomes unread, and the
+  message isn't from you) and decides when to notify.
+* **Views** are SwiftUI: `NavigationSplitView`, a sidebar list, a lazy message list
+  with grouped bubbles and tails, and a growing composer.
+
+## Features
+
+- Conversation list with photos or initials, unread dots, snippets, times and search (⌘F)
+- Message thread with grouped bubbles, date separators, Delivered/Read status, a
+  typing indicator, inline photos (double-click to open), clickable links, large
+  emoji-only messages, and earlier messages loaded as you scroll up
+- Send with Return. Attach with **+**, ⇧⌘A, or by dragging files onto the conversation
+- New conversation (⌘N) by contact name or phone number
+- Native notifications grouped per conversation, with **Reply** and **Mark as Read**
+  actions. They aren't shown for the conversation you're looking at, and they're
+  cleared when you open that conversation
+- Dock badge with the unread count, and a menu bar item listing unread conversations
+- Keeps running when the window is closed (like Messages), so alerts still arrive
+- Settings: notifications, previews, sound, open at login, menu bar item, unpair
+- **View ▸ Show Google Messages Web** (⌥⌘G) shows Google's own interface for
+  anything Relay doesn't cover natively (reactions, message details, RCS settings)
+
+## Build & install (on your Mac)
+
+Requirements: macOS 14 Sonoma or later and Xcode 15.3+ (or its Command Line Tools,
+which include Swift 5.10+).
+
+```zsh
+git clone https://github.com/ande8135/google-messages-app.git
+cd google-messages-app
+./scripts/build-app.sh --install
+```
+
+This compiles a release arm64 build and assembles `dist/Relay.app` with its icon.
+It signs the app ad hoc, copies it to `/Applications`, and launches it. Use
+`--universal` for an Intel + Apple Silicon build.
+
+On first launch:
+
+1. Allow notifications when macOS asks.
+2. Pair with your phone. The Google Messages pairing page appears inside Relay. On
+   your Android phone, open **Google Messages ▸ profile picture ▸ Device pairing ▸
+   QR code scanner** and scan the code. Google account pairing also works if your
+   phone uses it.
+3. Relay switches to its native interface once your conversations load. The session
+   is saved, so you won't need to pair again.
+
+To develop in Xcode, run `open Package.swift`. Notifications need the bundled app
+(`build-app.sh`), because `swift run` has no bundle identifier.
+
+## When Google changes their markup
+
+Google Messages has no public API, so Relay reads the page's markup. If a part of
+the UI stops updating:
+
+1. Open the page inspector: in Safari, **Develop ▸ (your Mac) ▸ Relay**. Enable the
+   Develop menu in Safari's settings if needed.
+2. Update the matching entry in the `SEL` table at the top of `Resources/bridge.js`.
+   Every entry lists fallbacks.
+3. Run `npm test` to check the bridge against the mock page in
+   `tests/fixtures/google-messages.html`.
+4. Run `./scripts/build-app.sh --install` again.
+
+You can always use ⌥⌘G to work in Google's own interface in the meantime.
+
+## Tests
+
+```zsh
+npm install && npx playwright install chromium   # once
+npm test
+```
+
+## Limitations
+
+- Your phone must be online. That's how Google Messages for Web works.
+- Reactions, replies to a specific message, and message details aren't native yet.
+  Use ⌥⌘G for those.
+- Relay reads Google's web UI, so a Google redesign can break parts of it until the
+  selectors are updated (see above).
+- A conversation open in Relay is open in Google Messages Web too, so its messages
+  are marked as read there.
+
+## Project layout
+
+```
+Package.swift                 SwiftPM manifest (macOS 14+)
+Sources/Relay/
+  App/RelayApp.swift          App entry: window, settings, menu bar extra, menu commands
+  Bridge/                     WKWebView owner and decoded models
+  Store/MessagesStore.swift   Observable state, notification logic, actions
+  Services/                   UserNotifications (inline reply)
+  Views/                      SwiftUI interface
+  Support/                    Preferences and resource loading
+Resources/                    bridge.js, theme.css, Info.plist, AppIcon.png
+scripts/build-app.sh          Build, bundle, sign, install
+tests/                        Bridge tests (Playwright + mock Google Messages page)
+```

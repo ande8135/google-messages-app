@@ -1,0 +1,162 @@
+import AppKit
+import SwiftUI
+
+struct MessageBubble: View {
+    let message: Message
+    let showTail: Bool
+
+    var body: some View {
+        VStack(alignment: message.outgoing ? .trailing : .leading, spacing: 4) {
+            ForEach(message.images, id: \.self) { source in
+                MessageImageView(source: source)
+            }
+            if !message.text.isEmpty {
+                if message.isEmojiOnly {
+                    Text(message.text)
+                        .font(.system(size: 44))
+                        .textSelection(.enabled)
+                } else {
+                    Text(Self.linkified(message.text))
+                        .font(Theme.messageFont)
+                        .foregroundStyle(message.outgoing ? Color.white : Color.primary)
+                        .tint(message.outgoing ? .white : .accentColor)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(bubbleBackground)
+                        .opacity(message.isPending ? 0.7 : 1)
+                }
+            }
+        }
+        .contextMenu {
+            if !message.text.isEmpty {
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(message.text, forType: .string)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bubbleBackground: some View {
+        let fill = message.outgoing ? Theme.outgoingBubble : Theme.incomingBubble
+        ZStack {
+            if showTail {
+                BubbleTail(outgoing: message.outgoing).fill(fill)
+            }
+            RoundedRectangle(cornerRadius: Theme.bubbleRadius, style: .continuous).fill(fill)
+        }
+    }
+
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    /// Makes URLs, emails and phone numbers clickable.
+    static func linkified(_ text: String) -> AttributedString {
+        var attributed = AttributedString(text)
+        guard let detector else { return attributed }
+        let nsText = text as NSString
+        for match in detector.matches(in: text, range: NSRange(location: 0, length: nsText.length)) {
+            guard let url = match.url,
+                  let range = Range(match.range, in: text),
+                  let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                  let upper = AttributedString.Index(range.upperBound, within: attributed)
+            else { continue }
+            attributed[lower..<upper].link = url
+        }
+        return attributed
+    }
+}
+
+/// The little hook at the bottom corner of the last bubble in a group.
+struct BubbleTail: Shape {
+    let outgoing: Bool
+
+    func path(in rect: CGRect) -> Path {
+        // Coordinates are written for an outgoing (right-side) tail and mirrored for incoming.
+        func point(_ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
+            CGPoint(x: outgoing ? rect.maxX + dx : rect.minX - dx, y: rect.maxY + dy)
+        }
+        var path = Path()
+        path.move(to: point(-8, -20))
+        path.addLine(to: point(0, -18))
+        path.addCurve(to: point(6, 0), control1: point(0, -6), control2: point(2, -2))
+        path.addCurve(to: point(-14, -3), control1: point(-2, 1), control2: point(-9, 0))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Inline photo from the conversation, loaded through the page (blob: URLs).
+struct MessageImageView: View {
+    let source: String
+    @Environment(MessagesStore.self) private var store
+    @State private var image: NSImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 280, maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .onTapGesture(count: 2) { Task { await store.openImage(source) } }
+                    .help("Double-click to open")
+            } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.quaternary)
+                    .frame(width: 200, height: 150)
+                    .overlay {
+                        if failed {
+                            Image(systemName: "photo").foregroundStyle(.secondary)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+            }
+        }
+        .task(id: source) {
+            image = await store.image(for: source)
+            failed = image == nil
+        }
+    }
+}
+
+struct TypingIndicator: View {
+    @State private var phase = 0
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle()
+                    .frame(width: 7, height: 7)
+                    .opacity(phase == index ? 0.9 : 0.35)
+            }
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Capsule().fill(Theme.incomingBubble))
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(350))
+                withAnimation(.easeInOut(duration: 0.25)) { phase = (phase + 1) % 3 }
+            }
+        }
+        .accessibilityLabel("Typing")
+    }
+}
+
+extension Message {
+    /// Short messages made only of emoji are shown large without a bubble, like iMessage.
+    var isEmojiOnly: Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.count <= 3, images.isEmpty else { return false }
+        return trimmed.allSatisfy { character in
+            character.unicodeScalars.contains { $0.properties.isEmojiPresentation }
+                || (character.unicodeScalars.count > 1 && character.unicodeScalars.first?.properties.isEmoji == true)
+        }
+    }
+}

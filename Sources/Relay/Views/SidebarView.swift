@@ -1,0 +1,82 @@
+import AppKit
+import SwiftUI
+
+struct SidebarView: View {
+    @Environment(MessagesStore.self) private var store
+
+    var body: some View {
+        List(selection: Binding(get: { store.selectedID }, set: { store.select($0) })) {
+            ForEach(store.filteredConversations) { conversation in
+                ConversationRow(conversation: conversation)
+                    .tag(conversation.id)
+                    .contextMenu {
+                        Button("Open in Google Messages Web") {
+                            store.select(conversation.id)
+                            store.showWebInterface = true
+                        }
+                        Button("Copy Name") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(conversation.name, forType: .string)
+                        }
+                    }
+            }
+        }
+        .listStyle(.sidebar)
+        .overlay {
+            if store.conversations.isEmpty {
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(store.phase == .offline ? "Waiting for network…" : "Connecting to Google Messages…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } else if store.filteredConversations.isEmpty {
+                ContentUnavailableView.search(text: store.searchText)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    store.isComposingNew = true
+                } label: {
+                    Label("New Message", systemImage: "square.and.pencil")
+                }
+                .help("New Message (⌘N)")
+            }
+        }
+    }
+}
+
+struct ConversationRow: View {
+    let conversation: Conversation
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Circle()
+                .fill(conversation.unread ? Color.accentColor : .clear)
+                .frame(width: 8, height: 8)
+
+            AvatarView(name: conversation.name, url: conversation.avatarURL, isGroup: conversation.isGroup, size: 40)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(conversation.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(conversation.timestamp)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(conversation.snippet)
+                    .font(.system(size: 12, weight: conversation.unread ? .medium : .regular))
+                    .foregroundStyle(conversation.unread ? .primary : .secondary)
+                    .lineLimit(2, reservesSpace: true)
+            }
+        }
+        .padding(.vertical, 5)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(conversation.name), \(conversation.unread ? "unread, " : "")\(conversation.snippet), \(conversation.timestamp)")
+    }
+}
