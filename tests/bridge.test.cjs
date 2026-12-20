@@ -135,7 +135,11 @@ test('reacts to a message through Google’s reaction menu', async () => {
   await settle();
   const m1 = latest('thread').messages.find((m) => m.id === 'm1');
   assert.deepEqual(m1.reactions.map((r) => r.emoji), ['👍']);
-  await assert.rejects(page.evaluate(() => window.__relay.reactToMessage('101', 'm1', '😡')), /doesn.t offer/);
+  // Not in the quick row: found through the menu's “more” control.
+  assert.equal(await page.evaluate(() => window.__relay.reactToMessage('101', 'm3', '😡')), true);
+  await settle();
+  assert.deepEqual(latest('thread').messages.find((m) => m.id === 'm3').reactions.map((r) => r.emoji), ['😡']);
+  await assert.rejects(page.evaluate(() => window.__relay.reactToMessage('101', 'm1', '🤯')), /doesn.t offer/);
   await page.close();
 });
 

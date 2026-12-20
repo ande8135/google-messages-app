@@ -102,12 +102,54 @@ final class MessagesBridge: NSObject {
     }
 
     /// Reacts to (or, if already yours, un-reacts) a message with an emoji.
+    /// Google builds its react button only for a real mouse hover, so the
+    /// pointer is moved over the message with real events.
     func react(with emoji: String, toMessage messageID: String, in conversationID: String) async throws {
-        _ = try await call(
-            "reactToMessage",
-            "reactToMessage(conversationId, messageId, emoji)",
-            ["conversationId": conversationID, "messageId": messageID, "emoji": emoji]
+        let window = hostWindow()
+        func point(_ value: Any?) -> CGPoint? {
+            guard let d = value as? [String: Any],
+                  let x = (d["x"] as? NSNumber)?.doubleValue,
+                  let y = (d["y"] as? NSNumber)?.doubleValue else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+
+        // 1. Scroll to the message and hover it for real.
+        let target = try await call(
+            "reactPrepare", "reactPrepare(conversationId, messageId)",
+            ["conversationId": conversationID, "messageId": messageID]
         )
+        guard let hover = point(target) else { throw BridgeError.unexpectedResult }
+        moveMouse(toPagePoint: CGPoint(x: hover.x - 6, y: hover.y), in: window)
+        moveMouse(toPagePoint: hover, in: window)
+        try? await Task.sleep(for: .milliseconds(350))
+
+        // 2. Open Google's reaction menu.
+        let opened = try await call("reactOpen", "reactOpen(messageId)", ["messageId": messageID]) as? [String: Any]
+        guard let opener = point(opened?["opener"]) else {
+            throw BridgeError.reaction("Google Messages didn’t show a reaction button for this message. Details are in Help ▸ Show Log File.")
+        }
+        if (opened?["menuOpen"] as? Bool) != true {
+            Log.info("react: scripted click did not open the menu; clicking for real", category: "bridge")
+            moveMouse(toPagePoint: opener, in: window)
+            click(atPagePoint: opener, in: window)
+            guard (try await call("reactMenuReady", "reactMenuReady()") as? Bool) == true else {
+                throw BridgeError.reaction("Google’s reaction menu didn’t open.")
+            }
+        }
+
+        // 3. Choose the emoji.
+        let picked = try await call(
+            "reactPick", "reactPick(messageId, emoji, true)",
+            ["messageId": messageID, "emoji": emoji]
+        ) as? [String: Any]
+        if (picked?["done"] as? Bool) == true { return }
+        guard let option = point(picked?["option"]) else { throw BridgeError.unexpectedResult }
+        Log.info("react: scripted click did not apply; clicking \(emoji) for real", category: "bridge")
+        moveMouse(toPagePoint: option, in: window)
+        click(atPagePoint: option, in: window)
+        guard (try await call("reactApplied", "reactApplied(messageId)", ["messageId": messageID]) as? Bool) == true else {
+            throw BridgeError.reaction("Clicked the reaction, but Google Messages didn’t apply it.")
+        }
     }
 
     /// Removes the pending attachment at `index` from Google's composer
@@ -204,6 +246,23 @@ final class MessagesBridge: NSObject {
         }
     }
 
+    private func moveMouse(toPagePoint point: CGPoint, in window: NSWindow) {
+        let local = NSPoint(x: point.x, y: webView.isFlipped ? point.y : webView.bounds.height - point.y)
+        let location = webView.convert(local, to: nil)
+        guard let event = NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: location,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 0,
+            pressure: 0
+        ) else { return }
+        webView.mouseMoved(with: event)
+    }
+
     private func pressReturn(in window: NSWindow) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(
@@ -289,6 +348,7 @@ final class MessagesBridge: NSObject {
     enum BridgeError: LocalizedError {
         case unexpectedResult
         case notSent
+        case reaction(String)
         /// A JS exception from the page; `message` is the real reason
         /// (WebKit's own description is just "A JavaScript exception occurred").
         case javaScript(command: String, message: String, line: Int?)
@@ -297,6 +357,8 @@ final class MessagesBridge: NSObject {
             switch self {
             case .unexpectedResult:
                 "Google Messages returned an unexpected response."
+            case .reaction(let message):
+                message
             case .notSent:
                 "Google Messages didn’t send the message. It’s still in Google’s message box; try View ▸ Show Google Messages Web."
             case let .javaScript(command, message, _):

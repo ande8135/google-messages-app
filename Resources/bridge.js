@@ -1019,42 +1019,105 @@
     return out;
   }
 
-  /** Adds (or, if already yours, removes) an emoji reaction on a message through Google's own menu. */
-  async function reactToMessage(conversationId, messageId, emoji) {
+  // The reaction flow is split into steps so the native side can insert real
+  // mouse input (Google builds its react button only for a real hover).
+  const reactSel = (id) => `[msg-id="${CSS.escape(id)}"]`;
+  const reactBefore = new Map();
+  const reactSnapshot = (wrapper) => JSON.stringify(reactionsOf(wrapper, SEL.messageWrapper.join(',')));
+  const center = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  };
+
+  /** Scrolls the message into view and returns where to hover. */
+  async function reactPrepare(conversationId, messageId) {
     if (conversationId && !(await openConversation(conversationId))) throw new Error('Could not open the conversation.');
-    const sel = `[msg-id="${CSS.escape(messageId)}"]`;
-    const wrapper = await waitFor(() => document.querySelector(sel), 3000);
+    const wrapper = await waitFor(() => document.querySelector(reactSel(messageId)), 3000);
     if (!wrapper) throw new Error('That message is no longer on screen in Google Messages.');
-    wrapper.scrollIntoView({ block: 'nearest' });
-    const before = JSON.stringify(reactionsOf(wrapper, SEL.messageWrapper.join(',')));
+    wrapper.scrollIntoView({ block: 'center' });
+    await sleep(150);
+    reactBefore.set(messageId, reactSnapshot(wrapper));
+    const target = wrapper.querySelector('mws-message-part-content, .msg-parts-container, .msg-row') || wrapper;
+    return center(target);
+  }
 
+  function findReactOpener(wrapper) {
+    const actions = wrapper.querySelector('mws-message-actions');
+    const buttons = actions ? [...actions.querySelectorAll('button, [role="button"]')] : [];
+    const attrs = (b) => `${ownLabel(b)} ${b.className} ${[...b.attributes].map((a) => `${a.name}=${a.value}`).join(' ')}`;
+    return { actions, buttons, opener: buttons.find((b) => /react|emoji|smil/i.test(attrs(b))) || null };
+  }
+
+  /** Finds Google's react button (after a hover) and tries a scripted click on it. */
+  async function reactOpen(messageId) {
+    const wrapper = document.querySelector(reactSel(messageId));
+    if (!wrapper) throw new Error('That message is no longer on screen in Google Messages.');
     hoverOver(wrapper);
-    for (const child of wrapper.querySelectorAll('.msg-row, mws-message-part-router, mws-message-part-content')) hoverOver(child);
-    const actions = await waitFor(() => wrapper.querySelector('mws-message-actions'), 1500);
-    const opener = actions && [...actions.querySelectorAll('button, [role="button"]')].find((b) => /react|emoji|smil/i.test(`${ownLabel(b)} ${b.className} ${[...b.attributes].map((a) => a.name).join(' ')}`));
-    if (!opener) {
-      log('error', `react: no reaction button on the message. actions: ${actions ? outline(actions, 0, 4).join(' / ') : 'none'}`);
-      throw new Error('Google Messages offers no reaction button for this message.');
+    for (const child of wrapper.querySelectorAll('.msg-row, .msg-part-with-menu, mws-message-part-router')) hoverOver(child);
+    const found = await waitFor(() => {
+      const f = findReactOpener(wrapper);
+      return f.opener ? f : null;
+    }, 1800);
+    if (!found) {
+      const f = findReactOpener(wrapper);
+      const dump = f.buttons.map((b) => `${b.localName}[${[...b.attributes].map((a) => `${a.name}=${a.value.slice(0, 40)}`).join(',')}]`).join(' ; ');
+      log('error', `react: no reaction button after hover. actions=${f.actions ? 'present' : 'absent'} buttons=${f.buttons.length}: ${dump} | ${f.actions ? outline(f.actions, 0, 5).join(' / ') : ''}`);
+      return { opener: null };
     }
-    pressButton(opener);
+    pressButton(found.opener);
+    const menuOpen = !!(await waitFor(() => reactionMenuOptions().length > 0, 1000));
+    return { opener: center(found.opener), menuOpen };
+  }
 
+  const reactMenuReady = () => waitFor(() => reactionMenuOptions().length > 0, 2000).then(Boolean);
+
+  /** Picks the emoji in Google's menu: scripted first, else returns where to click. */
+  async function reactPick(messageId, emoji, scripted = true) {
     const want = plainEmoji(emoji);
-    const option = await waitFor(() => reactionMenuOptions().find((o) => plainEmoji(o.label).includes(want)), 2000);
+    const find = () => reactionMenuOptions().find((o) => plainEmoji(o.label).includes(want));
+    let option = find();
+    if (!option) {
+      // Not in the quick row: try the menu's "more" control, if it has one.
+      const more = reactionMenuOptions().find((o) => /more|add|plus|expand|all|^\+$/i.test(o.label));
+      if (more) {
+        pressButton(more.node);
+        option = await waitFor(find, 2000);
+      }
+    }
     if (!option) {
       const offered = [...new Set(reactionMenuOptions().map((o) => o.label.slice(0, 20)))];
       log('error', `react: ${emoji} not offered. menu options: ${offered.join(' | ') || 'none'}; menus: ${reactionMenuRoots().map((r) => outline(r, 0, 3).join(' / ')).join(' || ').slice(0, 1500)}`);
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
       throw new Error(offered.length ? `Google Messages doesn’t offer ${emoji}. It offers: ${offered.join(' ')}` : 'Google’s reaction menu didn’t open.');
     }
-    pressButton(option.node);
+    if (scripted) {
+      pressButton(option.node);
+      if (await reactApplied(messageId, 1500)) return { done: true };
+    }
+    return { done: false, option: center(option.node) };
+  }
+
+  /** Did the message's reactions change since reactPrepare? */
+  async function reactApplied(messageId, timeout = 3000) {
+    const before = reactBefore.get(messageId);
     // Re-find the message each time: the page may replace its element when it updates.
     const changed = await waitFor(() => {
-      const now = document.querySelector(sel);
-      return now && JSON.stringify(reactionsOf(now, SEL.messageWrapper.join(','))) !== before;
-    }, 3500);
-    log('info', `react: ${emoji} ${changed ? 'applied' : 'clicked, but the message did not change'}`);
-    schedule();
-    if (!changed) throw new Error('Clicked the reaction, but Google Messages did not apply it.');
+      const now = document.querySelector(reactSel(messageId));
+      return now && reactSnapshot(now) !== before;
+    }, timeout);
+    if (changed) schedule();
+    log('info', `react: ${changed ? 'applied' : 'no change yet'}`);
+    return !!changed;
+  }
+
+  /** All steps with scripted input only (used when no real input is available). */
+  async function reactToMessage(conversationId, messageId, emoji) {
+    await reactPrepare(conversationId, messageId);
+    const opened = await reactOpen(messageId);
+    if (!opened.opener) throw new Error('Google Messages offers no reaction button for this message.');
+    if (!opened.menuOpen && !(await reactMenuReady())) throw new Error('Google’s reaction menu didn’t open.');
+    const picked = await reactPick(messageId, emoji, true);
+    if (!picked.done && !(await reactApplied(messageId))) throw new Error('Clicked the reaction, but Google Messages did not apply it.');
     return true;
   }
 
@@ -1396,6 +1459,11 @@
     attachFiles: command('attachFiles', ['fileInput'], attachFiles),
     removeAttachment,
     reactToMessage: command('reactToMessage', ['messageWrapper'], reactToMessage),
+    reactPrepare: command('reactPrepare', ['messageWrapper'], reactPrepare),
+    reactOpen: command('reactOpen', ['messageWrapper'], reactOpen),
+    reactMenuReady,
+    reactPick: command('reactPick', ['messageWrapper'], reactPick),
+    reactApplied,
     startConversation: command('startConversation', ['startChat', 'contactInput', 'contactSuggestion'], startConversation),
     fetchImage,
     loadOlder,

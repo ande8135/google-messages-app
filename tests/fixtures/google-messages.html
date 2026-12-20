@@ -163,13 +163,18 @@
     function render() { renderList(); renderThread(); }
     // Reaction menu: an overlay with one button per emoji, like Material's cdk overlay.
     document.addEventListener('click', (e) => {
+      if (e.target.closest('[data-more]')) return;
       const opener = e.target.closest('[data-react]');
       const pick = e.target.closest('[data-pick]');
       if (opener) {
         document.querySelector('.cdk-overlay-pane')?.remove();
         const pane = document.createElement('div');
         pane.className = 'cdk-overlay-pane';
-        pane.innerHTML = ['😍', '😂', '👍'].map((m) => `<button aria-label="${m}" data-pick="${m}" data-for="${opener.dataset.react}">${m}</button>`).join('');
+        const emojiButtons = (list) => list.map((m) => `<button aria-label="${m}" data-pick="${m}" data-for="${opener.dataset.react}">${m}</button>`).join('');
+        pane.innerHTML = emojiButtons(['😍', '😂', '👍']) + '<button aria-label="More reactions" data-more>+</button>';
+        pane.addEventListener('click', (ev) => {
+          if (ev.target.closest('[data-more]')) { ev.stopPropagation(); pane.innerHTML = emojiButtons(['😡', '🙃']); }
+        });
         document.body.appendChild(pane);
       } else if (pick) {
         const m = Object.values(convs).flatMap((c) => c.msgs).find((x) => x.id === pick.dataset.for);

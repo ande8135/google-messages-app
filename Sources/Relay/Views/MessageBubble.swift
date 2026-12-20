@@ -8,6 +8,7 @@ struct MessageBubble: View {
     @Environment(MessagesStore.self) private var store
     @State private var isHovering = false
     @State private var showsReactionPicker = false
+    @State private var showsFullPicker = false
 
     private var reactions: [Reaction] { message.reactions ?? [] }
     private var canReact: Bool { !message.isPending && message.kind == .message }
@@ -38,22 +39,42 @@ struct MessageBubble: View {
             .opacity(isHovering || showsReactionPicker ? 1 : 0)
             .help("React")
             .accessibilityLabel("React to message")
+            .onChange(of: showsReactionPicker) { _, isShown in
+                if !isShown { showsFullPicker = false }
+            }
             .popover(isPresented: $showsReactionPicker, arrowEdge: .top) {
-                HStack(spacing: 2) {
-                    ForEach(MessagesStore.reactionChoices, id: \.self) { emoji in
-                        Button(emoji) { choose(emoji) }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 22))
-                            .padding(4)
+                if showsFullPicker {
+                    EmojiPicker(onPick: choose)
+                } else {
+                    HStack(spacing: 2) {
+                        ForEach(MessagesStore.reactionChoices, id: \.self) { emoji in
+                            Button(emoji) { choose(emoji) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 22))
+                                .padding(4)
+                        }
+                        Button {
+                            showsFullPicker = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(.quaternary))
+                        }
+                        .buttonStyle(.plain)
+                        .help("More emoji")
+                        .accessibilityLabel("More emoji")
                     }
+                    .padding(6)
                 }
-                .padding(6)
             }
         }
     }
 
     private func choose(_ emoji: String) {
         showsReactionPicker = false
+        RecentEmoji.record(emoji)
         Task { await store.react(emoji, to: message) }
     }
 
@@ -109,6 +130,11 @@ struct MessageBubble: View {
                 Menu("React") {
                     ForEach(MessagesStore.reactionChoices, id: \.self) { emoji in
                         Button(emoji) { choose(emoji) }
+                    }
+                    Divider()
+                    Button("More…") {
+                        showsFullPicker = true
+                        showsReactionPicker = true
                     }
                 }
                 Divider()
