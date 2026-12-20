@@ -84,6 +84,10 @@ struct MainSplitView: View {
                         .padding(.top, 8)
                 }
             }
+            // No separate shade (and line) behind the detail's title bar: it would start a few
+            // points left of where the sidebar's edge is drawn below it, and the two never line up.
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea())
         }
         .searchable(text: $store.searchText, placement: .sidebar, prompt: "Search")
         .overlay {
