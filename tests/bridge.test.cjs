@@ -255,6 +255,20 @@ test('attaches through the on-demand file input when paste is not supported', as
   await page.close();
 });
 
+test('deletes a conversation through the ⋮ menu and confirmation', async () => {
+  await load();
+  await settle();
+  assert.equal(latest('conversations').length, 3);
+  assert.ok(await page.evaluate(() => window.__relay.deletePrepare('202')));
+  const opened = await page.evaluate(() => window.__relay.deleteOpen('202'));
+  assert.equal(opened.menuOpen, true);
+  const result = await page.evaluate(() => window.__relay.deleteChoose('202'));
+  assert.equal(result.done, true);
+  await settle();
+  assert.deepEqual(latest('conversations').map((c) => c.id).sort(), ['101', '404']);
+  await page.close();
+});
+
 test('attaches a file sent in pieces', async () => {
   await load();
   const whole = Buffer.from('hello, chunked world');

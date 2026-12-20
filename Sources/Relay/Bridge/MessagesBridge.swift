@@ -220,6 +220,57 @@ final class MessagesBridge: NSObject {
         }
     }
 
+    /// Deletes a conversation (from Google Messages, and so from your phone) with
+    /// Google's own ⋮ menu: hover for real so the menu button exists, open the
+    /// menu, choose Delete and confirm. Real clicks are the fallback for each step.
+    func deleteConversation(_ conversationID: String) async throws {
+        let window = hostWindow()
+        func point(_ value: Any?) -> CGPoint? {
+            guard let d = value as? [String: Any],
+                  let x = (d["x"] as? NSNumber)?.doubleValue,
+                  let y = (d["y"] as? NSNumber)?.doubleValue else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+
+        guard let hover = point(try await call("deletePrepare", "deletePrepare(id)", ["id": conversationID])) else {
+            throw BridgeError.unexpectedResult
+        }
+        moveMouse(toPagePoint: CGPoint(x: hover.x - 6, y: hover.y), in: window)
+        moveMouse(toPagePoint: hover, in: window)
+        try? await Task.sleep(for: .milliseconds(350))
+
+        var opened = try await call("deleteOpen", "deleteOpen(id)", ["id": conversationID]) as? [String: Any]
+        if point(opened?["opener"]) == nil, let again = point(opened?["point"]) {
+            for dx in [-30.0, -10, 10, 30, 10] {
+                moveMouse(toPagePoint: CGPoint(x: again.x + dx, y: again.y), in: window)
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            opened = try await call("deleteOpen", "deleteOpen(id)", ["id": conversationID]) as? [String: Any]
+        }
+        guard let opener = point(opened?["opener"]) else {
+            throw BridgeError.action("Google Messages didn’t show a menu for this conversation. Use View ▸ Show Google Messages Web. Details are in Help ▸ Show Log File.")
+        }
+        if (opened?["menuOpen"] as? Bool) != true {
+            Log.info("delete: scripted click did not open the menu; clicking for real", category: "bridge")
+            moveMouse(toPagePoint: opener, in: window)
+            click(atPagePoint: opener, in: window)
+        }
+
+        var step = try await call("deleteChoose", "deleteChoose(id)", ["id": conversationID]) as? [String: Any]
+        for _ in 0..<2 where (step?["done"] as? Bool) != true {
+            guard let option = point(step?["option"]) else { break }
+            Log.info("delete: scripted click did not apply at the \(step?["stage"] as? String ?? "?") step; clicking for real", category: "bridge")
+            moveMouse(toPagePoint: option, in: window)
+            click(atPagePoint: option, in: window)
+            step = try await call("deleteChoose", "deleteChoose(id)", ["id": conversationID]) as? [String: Any]
+        }
+        guard (step?["done"] as? Bool) == true else {
+            throw BridgeError.action("Google Messages didn’t delete the conversation. Use View ▸ Show Google Messages Web to delete it there.")
+        }
+        Log.info("delete: conversation deleted", category: "bridge")
+    }
+
     /// Removes the pending attachment at `index` from Google's composer
     /// (all of them when `index` is nil). Returns false if Google offered no way to.
     func removeAttachment(at index: Int?, in conversationID: String) async -> Bool {
@@ -435,6 +486,8 @@ final class MessagesBridge: NSObject {
         case unexpectedResult
         case notSent
         case reaction(String)
+        /// A failed action with a user-readable reason (e.g. deleting a conversation).
+        case action(String)
         /// A JS exception from the page; `message` is the real reason
         /// (WebKit's own description is just "A JavaScript exception occurred").
         case javaScript(command: String, message: String, line: Int?)
@@ -443,7 +496,7 @@ final class MessagesBridge: NSObject {
             switch self {
             case .unexpectedResult:
                 "Google Messages returned an unexpected response."
-            case .reaction(let message):
+            case .reaction(let message), .action(let message):
                 message
             case .notSent:
                 "Google Messages didn’t send the message. It’s still in Google’s message box; try View ▸ Show Google Messages Web."

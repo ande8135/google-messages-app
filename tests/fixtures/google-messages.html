@@ -44,7 +44,25 @@
             <mws-conversation-snippet style="font-weight:${c.unread ? 700 : 400}">${lastText(c).out ? 'You: ' : ''}${lastText(c).text}</mws-conversation-snippet>
             <mws-relative-timestamp>${id === '202' ? '<span>Friday</span><span class="sr" style="position:absolute;clip:rect(0 0 0 0)">Fri</span>' : '2:45 PM'}</mws-relative-timestamp>
           </a>
+          <button class="more" data-id="${id}" aria-label="More options for ${c.name}" style="opacity:0">⋮</button>
         </mws-conversation-list-item>`).join('');
+      for (const btn of document.querySelectorAll('mws-conversation-list-item .more')) {
+        btn.addEventListener('click', () => openItemMenu(btn.dataset.id));
+      }
+    }
+    // Like Google: a ⋮ menu in an overlay, then a confirmation dialog.
+    function openItemMenu(id) {
+      document.querySelector('.cdk-overlay-container')?.remove();
+      const overlay = document.createElement('div');
+      overlay.className = 'cdk-overlay-container';
+      overlay.innerHTML = '<div class="mat-mdc-menu-panel" role="menu"><button role="menuitem">Archive</button><button role="menuitem">Delete</button></div>';
+      document.body.appendChild(overlay);
+      overlay.querySelectorAll('[role=menuitem]')[1].addEventListener('click', () => {
+        overlay.innerHTML = '<mat-dialog-container role="dialog"><p>Delete this conversation?</p><button>Cancel</button><button>Delete</button></mat-dialog-container>';
+        const [cancel, del] = overlay.querySelectorAll('button');
+        cancel.addEventListener('click', () => overlay.remove());
+        del.addEventListener('click', () => { delete convs[id]; overlay.remove(); render(); });
+      });
     }
     function renderThread() {
       const m = location.pathname.match(/conversations\/(\w+)/);

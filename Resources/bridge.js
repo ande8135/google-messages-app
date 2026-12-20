@@ -1570,6 +1570,81 @@
     return id;
   }
 
+  // ---------- Deleting a conversation (through Google's own ⋮ menu) ----------
+  const conversationItemOf = (id) => {
+    const link = findConversationLink(id);
+    return link && (link.closest(SEL.conversationItem.join(',')) || link.parentElement);
+  };
+  const textOfControl = (el) =>
+    `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.textContent || ''}`.replace(/\s+/g, ' ').trim();
+  const MENU_BUTTON = /more|option|menu|action/i;
+  const DELETE_WORD = /^\s*delete\b/i;
+  const overlayRoot = () => document.querySelector('.cdk-overlay-container') || document.body;
+
+  const deleteMenuItem = () =>
+    [...overlayRoot().querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, .mat-mdc-menu-panel button')].find(
+      (el) => DELETE_WORD.test(textOfControl(el)) && !el.closest('mat-dialog-container, [role="dialog"], [role="alertdialog"]')
+    ) || null;
+  const deleteConfirmButton = () =>
+    [...overlayRoot().querySelectorAll('mat-dialog-container button, [role="dialog"] button, [role="alertdialog"] button')].find(
+      (el) => /^\s*delete\s*$/i.test(textOfControl(el))
+    ) || null;
+
+  async function deletePrepare(id) {
+    const item = conversationItemOf(id);
+    if (!item) throw new Error('That conversation is not in Google’s list.');
+    item.scrollIntoView({ block: 'nearest' });
+    await sleep(120);
+    return center(item);
+  }
+
+  /** Finds the item's ⋮ button (after the native hover) and opens its menu. */
+  async function deleteOpen(id) {
+    const item = conversationItemOf(id);
+    if (!item) throw new Error('That conversation is not in Google’s list.');
+    const find = () => [...item.querySelectorAll('button, [role="button"]')].find((b) => MENU_BUTTON.test(textOfControl(b))) || null;
+    let opener = await waitFor(find, 900);
+    if (!opener) {
+      hoverOver(item);
+      const link = findConversationLink(id);
+      if (link) link.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      opener = await waitFor(find, 900);
+    }
+    if (!opener) {
+      log(
+        'error',
+        `delete: no menu button on the conversation. buttons: ${[...item.querySelectorAll('button, [role="button"]')].map((b) => `${b.localName}[${textOfControl(b).slice(0, 40)}]`).join(' ; ')} | ${outline(item, 0, 5).join(' / ').slice(0, 900)}`
+      );
+      return { opener: null, point: center(item) };
+    }
+    log('info', `delete: pressing ${describeNode(opener)}`);
+    pressButton(opener);
+    const menuOpen = !!(await waitFor(deleteMenuItem, 1000));
+    return { opener: center(opener), menuOpen };
+  }
+
+  /** Picks Delete in the menu and confirms the dialog. Safe to call again after a native click. */
+  async function deleteChoose(id) {
+    let confirmButton = deleteConfirmButton();
+    if (!confirmButton) {
+      const menuItem = await waitFor(deleteMenuItem, 1500);
+      if (!menuItem) {
+        const overlay = document.querySelector('.cdk-overlay-container');
+        log('error', `delete: no Delete in the menu. overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 900) : 'none'}`);
+        throw new Error('Google’s menu has no Delete option for this conversation. Use View ▸ Show Google Messages Web.');
+      }
+      pressButton(menuItem);
+      confirmButton = await waitFor(deleteConfirmButton, 1500);
+      if (!confirmButton) return { done: false, stage: 'menu', option: center(menuItem) };
+    }
+    log('info', 'delete: confirming');
+    pressButton(confirmButton);
+    if (await waitFor(() => !conversationItemOf(id), 2500)) return { done: true };
+    const again = deleteConfirmButton();
+    if (again) return { done: false, stage: 'confirm', option: center(again) };
+    return { done: !conversationItemOf(id) };
+  }
+
   async function fetchImage(src) {
     // Only images Google itself shows: never an arbitrary URL fetched with the session's cookies.
     let url;
@@ -1642,6 +1717,9 @@
     setObserveThread,
     stageChunk,
     discardStaged,
+    deletePrepare,
+    deleteOpen,
+    deleteChoose,
   };
 
   log('info', `bridge loaded on ${location.pathname} (phase=${phase()})`);

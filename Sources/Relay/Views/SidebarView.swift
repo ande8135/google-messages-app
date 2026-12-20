@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Environment(MessagesStore.self) private var store
+    @State private var conversationToDelete: Conversation?
 
     var body: some View {
         List(selection: Binding(get: { store.selectedID }, set: { store.select($0) })) {
@@ -18,8 +19,24 @@ struct SidebarView: View {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(conversation.name, forType: .string)
                         }
+                        Divider()
+                        Button("Delete Conversation…", role: .destructive) {
+                            conversationToDelete = conversation
+                        }
                     }
             }
+        }
+        .confirmationDialog(
+            "Delete this conversation?",
+            isPresented: Binding(get: { conversationToDelete != nil }, set: { if !$0 { conversationToDelete = nil } }),
+            presenting: conversationToDelete
+        ) { conversation in
+            Button("Delete “\(conversation.name)”", role: .destructive) {
+                Task { await store.deleteConversation(conversation.id) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This deletes it from Google Messages, including on your phone. It can’t be undone.")
         }
         .listStyle(.sidebar)
         // A legacy (always-shown) scroller widens the list past the sidebar's toolbar

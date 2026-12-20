@@ -350,6 +350,25 @@ final class MessagesStore {
         }
     }
 
+    /// Deletes a conversation through Google's own menu (see `MessagesBridge.deleteConversation`).
+    func deleteConversation(_ id: String) async {
+        do {
+            try await bridge.deleteConversation(id)
+            if selectedID == id {
+                selectedID = nil
+                await bridge.closeConversation()
+            }
+            threadCache[id] = nil
+            pendingSends[id] = nil
+            drafts[id] = nil
+            pendingAttachments[id] = nil
+            seenSnippets[id] = nil
+            scheduleSave()
+        } catch {
+            showError(error.localizedDescription)
+        }
+    }
+
     func startConversation(with recipient: String) async -> Bool {
         do {
             let id = try await bridge.startConversation(with: recipient)
