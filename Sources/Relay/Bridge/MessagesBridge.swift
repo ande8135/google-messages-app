@@ -124,7 +124,17 @@ final class MessagesBridge: NSObject {
         try? await Task.sleep(for: .milliseconds(350))
 
         // 2. Open Google's reaction menu.
-        let opened = try await call("reactOpen", "reactOpen(messageId)", ["messageId": messageID]) as? [String: Any]
+        var opened = try await call("reactOpen", "reactOpen(messageId)", ["messageId": messageID]) as? [String: Any]
+        if point(opened?["opener"]) == nil, let again = point(opened?["point"]) {
+            // No button yet: sweep the pointer across the message, like a person would, and look again.
+            Log.info("react: no button after hover; sweeping the pointer across the message", category: "bridge")
+            for dx in [-40.0, -20, 0, 20, 40, 20, 0] {
+                moveMouse(toPagePoint: CGPoint(x: again.x + dx, y: again.y), in: window)
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+            opened = try await call("reactOpen", "reactOpen(messageId)", ["messageId": messageID]) as? [String: Any]
+        }
         guard let opener = point(opened?["opener"]) else {
             throw BridgeError.reaction("Google Messages didn’t show a reaction button for this message. Details are in Help ▸ Show Log File.")
         }

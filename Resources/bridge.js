@@ -1035,11 +1035,20 @@
     const wrapper = await waitFor(() => document.querySelector(reactSel(messageId)), 3000);
     if (!wrapper) throw new Error('That message is no longer on screen in Google Messages.');
     wrapper.scrollIntoView({ block: 'center' });
-    await sleep(150);
+    // Wait for any scrolling to stop so the pointer lands where the message ends up.
+    let last = '';
+    for (let i = 0; i < 12; i++) {
+      await sleep(80);
+      const r = wrapper.getBoundingClientRect();
+      const now = `${Math.round(r.top)}|${Math.round(r.left)}`;
+      if (now === last) break;
+      last = now;
+    }
     reactBefore.set(messageId, reactSnapshot(wrapper));
-    const target = wrapper.querySelector('mws-message-part-content, .msg-parts-container, .msg-row') || wrapper;
-    return center(target);
+    return center(reactTarget(wrapper));
   }
+
+  const reactTarget = (wrapper) => wrapper.querySelector('mws-message-part-content, .msg-parts-container, .msg-row') || wrapper;
 
   function findReactOpener(wrapper) {
     const actions = wrapper.querySelector('mws-message-actions');
@@ -1052,17 +1061,39 @@
   async function reactOpen(messageId) {
     const wrapper = document.querySelector(reactSel(messageId));
     if (!wrapper) throw new Error('That message is no longer on screen in Google Messages.');
-    hoverOver(wrapper);
-    for (const child of wrapper.querySelectorAll('.msg-row, .msg-part-with-menu, mws-message-part-router')) hoverOver(child);
-    const found = await waitFor(() => {
+    const tryFind = () => {
       const f = findReactOpener(wrapper);
       return f.opener ? f : null;
-    }, 1800);
+    };
+    // 1. The real mouse hover the native side just did.
+    let found = await waitFor(tryFind, 900);
+    // 2. Keyboard focus builds the same actions for keyboard users; then scripted hover.
+    if (!found) {
+      const focusEl = wrapper.querySelector('[data-e2e-message-focus-element], .msg-focus-element');
+      if (focusEl) {
+        focusEl.focus({ preventScroll: true });
+        focusEl.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }));
+      }
+      hoverOver(wrapper);
+      for (const child of wrapper.querySelectorAll('.msg-row, .msg-part-with-menu, mws-message-part-router')) hoverOver(child);
+      found = await waitFor(tryFind, 900);
+    }
     if (!found) {
       const f = findReactOpener(wrapper);
       const dump = f.buttons.map((b) => `${b.localName}[${[...b.attributes].map((a) => `${a.name}=${a.value.slice(0, 40)}`).join(',')}]`).join(' ; ');
-      log('error', `react: no reaction button after hover. actions=${f.actions ? 'present' : 'absent'} buttons=${f.buttons.length}: ${dump} | ${f.actions ? outline(f.actions, 0, 5).join(' / ') : ''}`);
-      return { opener: null };
+      const target = reactTarget(wrapper);
+      const c = center(target);
+      const under = document.elementFromPoint(c.x, c.y);
+      log(
+        'error',
+        `react: no reaction button. actions=${f.actions ? 'present' : 'absent'} buttons=${f.buttons.length}: ${dump} | ` +
+          `hover: wrapper=${wrapper.matches(':hover')} target=${target.matches(':hover')} | ` +
+          `pointer at (${Math.round(c.x)},${Math.round(c.y)}) is over ${under ? under.localName : 'nothing'} ` +
+          `(inside message: ${!!under && wrapper.contains(under)}) | viewport ${innerWidth}x${innerHeight} | ` +
+          `focus on ${document.activeElement ? document.activeElement.localName : 'none'} | ` +
+          (f.actions ? outline(f.actions, 0, 5).join(' / ') : '')
+      );
+      return { opener: null, point: c };
     }
     pressButton(found.opener);
     const menuOpen = !!(await waitFor(() => reactionMenuOptions().length > 0, 1000));
