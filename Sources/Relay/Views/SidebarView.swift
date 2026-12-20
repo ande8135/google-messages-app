@@ -7,7 +7,7 @@ struct SidebarView: View {
     var body: some View {
         List(selection: Binding(get: { store.selectedID }, set: { store.select($0) })) {
             ForEach(store.filteredConversations) { conversation in
-                ConversationRow(conversation: conversation)
+                ConversationRow(conversation: conversation, unread: store.isUnread(conversation))
                     .tag(conversation.id)
                     .contextMenu {
                         Button("Open in Google Messages Web") {
@@ -52,11 +52,12 @@ struct SidebarView: View {
 
 struct ConversationRow: View {
     let conversation: Conversation
+    let unread: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             Circle()
-                .fill(conversation.unread ? Color.accentColor : .clear)
+                .fill(unread ? Color.accentColor : .clear)
                 .frame(width: 8, height: 8)
 
             AvatarView(name: conversation.name, url: conversation.avatarURL, isGroup: conversation.isGroup, size: 40)
@@ -73,13 +74,13 @@ struct ConversationRow: View {
                         .lineLimit(1)
                 }
                 Text(conversation.snippet)
-                    .font(.system(size: 12, weight: conversation.unread ? .medium : .regular))
-                    .foregroundStyle(conversation.unread ? .primary : .secondary)
+                    .font(.system(size: 12, weight: unread ? .medium : .regular))
+                    .foregroundStyle(unread ? .primary : .secondary)
                     .lineLimit(2, reservesSpace: true)
             }
         }
         .padding(.vertical, 5)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(conversation.name), \(conversation.unread ? "unread, " : "")\(conversation.snippet), \(conversation.timestamp)")
+        .accessibilityLabel("\(conversation.name), \(unread ? "unread, " : "")\(conversation.snippet), \(conversation.timestamp)")
     }
 }

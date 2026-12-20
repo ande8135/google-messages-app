@@ -7,7 +7,7 @@ struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let unread = store.conversations.filter(\.unread)
+        let unread = store.conversations.filter(store.isUnread)
         if unread.isEmpty {
             Text("No unread messages")
         } else {

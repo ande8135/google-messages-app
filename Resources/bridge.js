@@ -676,6 +676,10 @@
           const pick = incoming.find((el) => q(el, SEL.messageAvatar)) || incoming[0];
           return pick ? outline(pick, 0, 9, [], true) : 'no incoming message found';
         })(),
+        pendingAttachments: {
+          previews: attachmentPreviews().map((el) => outline(el, 0, 2)),
+          removeButtons: attachmentRemoveButtons().map((b) => b.getAttribute('aria-label') || b.className || '?'),
+        },
         senderSources: (() => {
           scrapeThread();
           const counts = { selector: 0, avatar: 0, aria: 0 };
@@ -858,7 +862,11 @@
   }
 
   function sendState() {
-    return { composerChars: composerText(q(document, SEL.composeInput)).length, outgoing: outgoingCount() };
+    return {
+      composerChars: composerText(q(document, SEL.composeInput)).length,
+      attachments: attachmentCount(),
+      outgoing: outgoingCount(),
+    };
   }
   const outgoingCount = () => document.querySelectorAll('[is-outgoing="true"]').length;
 
@@ -902,10 +910,15 @@
       if (!typed) throw new Error('Could not type into the Google Messages message box.');
     }
     const hadText = composerText(input).length > 0;
+    const attachmentsBefore = attachmentCount();
     const outgoingBefore = outgoingCount();
-
-    // Wait for the visible Send to enable; Google's hidden duplicate may already be "enabled".
+    // Google's hidden duplicate Send button may already be "enabled"; only the visible one counts.
     const visibleEnabled = () => qa(document, SEL.sendButton).find((b) => isEnabled(b) && isVisible(b)) || null;
+    if (!hadText && !attachmentsBefore && !(await waitFor(visibleEnabled, 1000))) {
+      throw new Error('Nothing to send: Google Messages has no text or attachment in the message box.');
+    }
+
+    // Wait for the visible Send to enable.
     const button = (await waitFor(visibleEnabled, 3000)) || enabledSendButton();
     if (button) {
       log('debug', `sendMessage: pressing Send (${isVisible(button) ? 'visible' : 'hidden'} button)`);
@@ -917,12 +930,15 @@
 
     // Success = the composer emptied after holding text, or a new outgoing bubble appeared.
     const sent = await waitFor(
-      () => (hadText && !composerText(input)) || outgoingCount() > outgoingBefore,
+      () =>
+        (hadText && !composerText(input)) ||
+        (attachmentsBefore > 0 && attachmentCount() === 0) ||
+        outgoingCount() > outgoingBefore,
       options.trustedFallback ? 2000 : 5000
     );
-    if (!sent && options.trustedFallback && hadText) {
+    if (!sent && options.trustedFallback) {
       log('info', 'sendMessage: Google ignored the scripted press; asking Relay for real input');
-      return { sent: false, needsTrustedInput: true, outgoingBefore };
+      return { sent: false, needsTrustedInput: true, outgoingBefore, hadText, attachmentsBefore };
     }
     if (!sent) {
       throw new Error(
@@ -947,14 +963,55 @@
     return dt;
   }
 
+  const ATTACHMENT_PREVIEW =
+    'img[src^="blob:"], img[src^="data:"], video, mws-image, [data-e2e-attachment], [class*="attachment"], [class*="media-preview"]';
+
+  /** Attachment previews pending in Google's composer (outside the picker menus). */
+  function attachmentPreviews() {
+    const root = q(document, SEL.composeRoot);
+    if (!root) return [];
+    const previews = [...root.querySelectorAll(ATTACHMENT_PREVIEW)].filter(
+      (el) => !el.closest('mws-message-compose-picker-buttons, mws-picker-wrapper, mat-menu')
+    );
+    // Keep only outermost matches so one preview with nested matches counts once.
+    return previews.filter((el) => !previews.some((other) => other !== el && other.contains(el)));
+  }
+  const attachmentCount = () => attachmentPreviews().length;
+
   /** Something in the composer that looks like an attachment preview. */
   function attachmentSignature() {
     const root = q(document, SEL.composeRoot);
     if (!root) return '';
-    const previews = root.querySelectorAll(
-      'img[src^="blob:"], img[src^="data:"], video, mws-image, [data-e2e-attachment], [class*="attachment"], [class*="media-preview"]'
-    ).length;
-    return `${previews}|${root.querySelectorAll('*').length}|${enabledSendButton() ? 1 : 0}`;
+    const box = q(document, SEL.composeInput);
+    const sendReady = !!enabledSendButton() && !composerText(box);
+    return `${attachmentCount()}|${sendReady ? 1 : 0}`;
+  }
+
+  /** Remove buttons in Google's composer, one per pending attachment. */
+  function attachmentRemoveButtons() {
+    const root = q(document, SEL.composeRoot);
+    if (!root) return [];
+    return [...root.querySelectorAll('button, [role="button"]')].filter((b) => {
+      if (b.closest('mws-message-compose-picker-buttons, mws-message-send-button, mws-picker-wrapper, mat-menu')) return false;
+      const label = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-e2e-remove-attachment') !== null ? 'remove' : ''} ${b.className}`;
+      return /remove|delete|cancel|clear|close/i.test(label);
+    });
+  }
+
+  /** Removes the pending attachment at `index`, or all of them when index is null. */
+  async function removeAttachment(id, index) {
+    if (id && currentConversationId() !== id && !(await openConversation(id))) return false;
+    const buttons = attachmentRemoveButtons();
+    const targets = index === null || index === undefined ? buttons.reverse() : [buttons[index]].filter(Boolean);
+    if (!targets.length) {
+      log('info', `removeAttachment: no remove button found (${attachmentCount()} previews)`);
+      return false;
+    }
+    const before = attachmentCount();
+    for (const b of targets) pressButton(b);
+    const removed = await waitFor(() => attachmentCount() < before || attachmentRemoveButtons().length < buttons.length, 1500);
+    log('info', `removeAttachment: ${removed ? 'removed' : 'clicked remove, preview still there'}`);
+    return !!removed;
   }
 
   /**
@@ -995,6 +1052,10 @@
     const box = await waitFor(() => q(document, SEL.composeInput), 4000);
     if (!box) throw new Error('The message box was not found (Google may have changed its page).');
     const before = attachmentSignature();
+    const attached = (how) => {
+      log('info', `attachFiles: via ${how} (previews: ${attachmentCount()}, remove buttons: ${attachmentRemoveButtons().length}, send enabled: ${!!enabledSendButton()})`);
+      return true;
+    };
     const changed = () => waitFor(() => attachmentSignature() !== before, 2000);
     const feedInput = (input) => {
       input.files = makeDataTransfer(files).files;
@@ -1006,7 +1067,7 @@
     const existing = q(document, SEL.fileInput);
     if (existing) {
       feedInput(existing);
-      if (await changed()) return log('info', 'attachFiles: via existing file input'), true;
+      if (await changed()) return attached('existing file input');
     }
 
     // 2. Paste into the message box (Google Messages accepts pasted images).
@@ -1014,7 +1075,7 @@
       box.dispatchEvent(
         new ClipboardEvent('paste', { clipboardData: makeDataTransfer(files), bubbles: true, cancelable: true })
       );
-      if (await changed()) return log('info', 'attachFiles: via paste'), true;
+      if (await changed()) return attached('paste');
     } catch (e) {
       log('debug', `attachFiles: paste unavailable (${e.message})`);
     }
@@ -1026,7 +1087,7 @@
       for (const type of ['dragenter', 'dragover', 'drop']) {
         target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
       }
-      if (await changed()) return log('info', 'attachFiles: via drop'), true;
+      if (await changed()) return attached('drop');
     } catch (e) {
       log('debug', `attachFiles: drop unavailable (${e.message})`);
     }
@@ -1039,7 +1100,7 @@
       const input = await captureFileInput(() => attachButton.click());
       if (input) {
         feedInput(input);
-        if (await changed()) return log('info', 'attachFiles: via attach button'), true;
+        if (await changed()) return attached('attach button');
       }
     }
     throw new Error(
@@ -1111,6 +1172,7 @@
     sendState,
     closeConversation,
     attachFiles: command('attachFiles', ['fileInput'], attachFiles),
+    removeAttachment,
     startConversation: command('startConversation', ['startChat', 'contactInput', 'contactSuggestion'], startConversation),
     fetchImage,
     loadOlder,

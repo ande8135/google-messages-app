@@ -73,7 +73,26 @@ final class MessagesStore {
     /// Show Google's own UI: during pairing/sign-in, or when the user asks for it.
     var showsWeb: Bool { showWebInterface || phase == .pairing || phase == .auth }
 
-    var unreadCount: Int { conversations.lazy.filter(\.unread).count }
+    /// Unread conversations, not counting ones you've already looked at in Relay:
+    /// Google doesn't always mark a conversation read while its page is hidden.
+    var unreadCount: Int { conversations.lazy.filter { self.isUnread($0) }.count }
+
+    /// The snippet each conversation showed when you last had it on screen.
+    @ObservationIgnored private var seenSnippets: [String: String] = [:]
+
+    func isUnread(_ conversation: Conversation) -> Bool {
+        guard conversation.unread else { return false }
+        if isLooking && conversation.id == selectedID { return false }
+        return seenSnippets[conversation.id] != conversation.snippet
+    }
+
+    /// Remembers that the conversation on screen has been seen, then updates the badge.
+    private func markSeenAndRefreshBadge() {
+        if isLooking, let id = selectedID, let conversation = conversations.first(where: { $0.id == id }) {
+            seenSnippets[id] = conversation.snippet
+        }
+        refreshBadge()
+    }
 
     var filteredConversations: [Conversation] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -128,20 +147,24 @@ final class MessagesStore {
     func appDidBecomeActive() {
         isAppActive = true
         unparkIfLooking()
+        markSeenAndRefreshBadge()
     }
 
     func appDidResignActive() {
         isAppActive = false
+        markSeenAndRefreshBadge()
         parkIfAway(after: .seconds(2))
     }
 
     func windowDidOpen() {
         isWindowOpen = true
         unparkIfLooking()
+        markSeenAndRefreshBadge()
     }
 
     func windowDidClose() {
         isWindowOpen = false
+        markSeenAndRefreshBadge()
         parkIfAway()
     }
 
@@ -150,6 +173,11 @@ final class MessagesStore {
         parkTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self, !Task.isCancelled, !self.isLooking else { return }
+            // Leaving the conversation would throw away files waiting in Google's composer.
+            if let id = self.selectedID, !(self.pendingAttachments[id] ?? []).isEmpty {
+                Log.debug("Stayed in the open conversation: attachments are waiting to send", category: "store")
+                return
+            }
             await self.bridge.closeConversation()
             self.isParked = true
             Log.debug("Left the open conversation while away", category: "store")
@@ -199,6 +227,7 @@ final class MessagesStore {
         imageViewer = nil
         selectedID = id
         openStartedAt = id.map { (id: $0, at: Date()) }
+        markSeenAndRefreshBadge()
         guard let id else { return }
         notifications.clear(conversationID: id)
         let started = Date()
@@ -310,6 +339,16 @@ final class MessagesStore {
         }
     }
 
+    func removeAttachment(at index: Int) async {
+        guard let id = selectedID, var names = pendingAttachments[id], names.indices.contains(index) else { return }
+        if await bridge.removeAttachment(at: index, in: id) {
+            names.remove(at: index)
+            pendingAttachments[id] = names.isEmpty ? nil : names
+        } else {
+            showError("Couldn’t remove \(names[index]) from Google Messages. Use View ▸ Show Google Messages Web to remove it there.")
+        }
+    }
+
     // MARK: - Images
 
     func image(for source: String) async -> NSImage? {
@@ -412,6 +451,10 @@ final class MessagesStore {
         lastSeen = Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         conversations = new
         scheduleSave()
+        markSeenAndRefreshBadge()
+    }
+
+    func refreshBadge() {
         let badge = unreadCount > 0 ? String(unreadCount) : nil
         if NSApp.dockTile.badgeLabel != badge {
             NSApp.dockTile.badgeLabel = badge

@@ -114,6 +114,35 @@ test('attaches files by pasting into the composer', async () => {
   await page.close();
 });
 
+test('removes a pending attachment from the composer', async () => {
+  await load();
+  const b64 = Buffer.from('hi').toString('base64');
+  const files = [{ name: 'a.txt', type: 'text/plain', base64: b64 }, { name: 'b.txt', type: 'text/plain', base64: b64 }];
+  await page.evaluate((f) => window.__relay.attachFiles('101', f), files);
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).attachments, 2);
+  assert.equal(await page.evaluate(() => window.__relay.removeAttachment('101', 0)), true);
+  assert.deepEqual(await page.evaluate(() => window.__attached), ['b.txt:text/plain:2']);
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).attachments, 1);
+  await page.close();
+});
+
+test('asks for real input when Google ignores the press on an attachment-only send', async () => {
+  await load(undefined, () => { window.__fixtureButtonIgnoresClicks = true; });
+  const b64 = Buffer.from('hello').toString('base64');
+  await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'a.txt', type: 'text/plain', base64: b }]), b64);
+  const result = await page.evaluate(() => window.__relay.sendMessage('101', '', { trustedFallback: true }));
+  assert.equal(result.needsTrustedInput, true);
+  assert.equal(result.hadText, false);
+  assert.equal(result.attachmentsBefore, 1);
+  await page.close();
+});
+
+test('refuses to send when the composer is empty', async () => {
+  await load();
+  await assert.rejects(page.evaluate(() => window.__relay.sendMessage('101', '')), /Nothing to send/);
+  await page.close();
+});
+
 test('starts a new conversation', async () => {
   await load();
   const id = await page.evaluate(() => window.__relay.startConversation('+1 555 0100'));

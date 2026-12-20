@@ -86,8 +86,30 @@ final class MessagesBridge: NSObject {
             ["id": conversationID, "body": text]
         )
         guard let state = result as? [String: Any], (state["needsTrustedInput"] as? Bool) == true else { return }
-        let outgoingBefore = (state["outgoingBefore"] as? NSNumber)?.intValue ?? 0
-        try await sendWithRealInput(outgoingBefore: outgoingBefore)
+        let baseline = SendBaseline(
+            outgoing: (state["outgoingBefore"] as? NSNumber)?.intValue ?? 0,
+            hadText: (state["hadText"] as? Bool) ?? !text.isEmpty,
+            attachments: (state["attachmentsBefore"] as? NSNumber)?.intValue ?? 0
+        )
+        try await sendWithRealInput(baseline)
+    }
+
+    /// What Google's composer held before Send, to tell when it has really sent.
+    struct SendBaseline {
+        var outgoing: Int
+        var hadText: Bool
+        var attachments: Int
+    }
+
+    /// Removes the pending attachment at `index` from Google's composer
+    /// (all of them when `index` is nil). Returns false if Google offered no way to.
+    func removeAttachment(at index: Int?, in conversationID: String) async -> Bool {
+        let result = try? await call(
+            "removeAttachment",
+            "removeAttachment(id, index)",
+            ["id": conversationID, "index": index.map { $0 as Any } ?? NSNull()]
+        )
+        return (result as? Bool) ?? false
     }
 
     // MARK: - Real input fallback
@@ -95,7 +117,7 @@ final class MessagesBridge: NSObject {
     /// Google ignores scripted clicks on Send, so click it (then press Return)
     /// with real macOS events delivered straight to the web view. These are
     /// trusted input as far as the page can tell.
-    private func sendWithRealInput(outgoingBefore: Int) async throws {
+    private func sendWithRealInput(_ baseline: SendBaseline) async throws {
         let window = hostWindow()
         let previousResponder = window.firstResponder
         defer { window.makeFirstResponder(previousResponder) }
@@ -108,7 +130,7 @@ final class MessagesBridge: NSObject {
            let y = (button["y"] as? NSNumber)?.doubleValue {
             Log.info("Real click on Send at (\(Int(x)), \(Int(y))) in a \(Int(webView.bounds.width))×\(Int(webView.bounds.height)) web view", category: "bridge")
             click(atPagePoint: CGPoint(x: x, y: y), in: window)
-            if await waitUntilSent(outgoingBefore: outgoingBefore) {
+            if await waitUntilSent(baseline) {
                 Log.info("sendMessage: sent via real click", category: "bridge")
                 return
             }
@@ -119,7 +141,7 @@ final class MessagesBridge: NSObject {
         // 2. A real Return key in Google's message box.
         _ = try? await call("sendTarget", "sendTarget()") // refocus the box, caret at end
         pressReturn(in: window)
-        if await waitUntilSent(outgoingBefore: outgoingBefore) {
+        if await waitUntilSent(baseline) {
             Log.info("sendMessage: sent via real Return key", category: "bridge")
             return
         }
@@ -191,14 +213,17 @@ final class MessagesBridge: NSObject {
         }
     }
 
-    private func waitUntilSent(outgoingBefore: Int, timeout: Duration = .seconds(3)) async -> Bool {
+    private func waitUntilSent(_ baseline: SendBaseline, timeout: Duration = .seconds(4)) async -> Bool {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(150))
             guard let state = try? await call("sendState", "sendState()", logFailures: false) as? [String: Any] else { continue }
             let chars = (state["composerChars"] as? NSNumber)?.intValue ?? -1
             let outgoing = (state["outgoing"] as? NSNumber)?.intValue ?? 0
-            if chars == 0 || outgoing > outgoingBefore { return true }
+            let attachments = (state["attachments"] as? NSNumber)?.intValue ?? -1
+            if baseline.hadText && chars == 0 { return true }
+            if baseline.attachments > 0 && attachments == 0 { return true }
+            if outgoing > baseline.outgoing { return true }
         }
         return false
     }

@@ -18,13 +18,25 @@ struct ComposerView: View {
             if !attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(attachments, id: \.self) { name in
-                            Label(name, systemImage: "paperclip")
-                                .font(.system(size: 11))
-                                .lineLimit(1)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(.quaternary))
+                        ForEach(Array(attachments.enumerated()), id: \.offset) { index, name in
+                            HStack(spacing: 4) {
+                                Label(name, systemImage: "paperclip")
+                                    .lineLimit(1)
+                                Button {
+                                    Task { await store.removeAttachment(at: index) }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Remove \(name)")
+                                .accessibilityLabel("Remove \(name)")
+                            }
+                            .font(.system(size: 11))
+                            .padding(.leading, 8)
+                            .padding(.trailing, 5)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(.quaternary))
                         }
                     }
                 }

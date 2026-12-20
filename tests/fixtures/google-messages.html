@@ -95,7 +95,17 @@
       const addFiles = (files) => {
         pendingFiles.push(...files);
         window.__attached = pendingFiles.map((f) => `${f.name}:${f.type}:${f.size}`);
-        previews.innerHTML = pendingFiles.map(() => '<img src="blob:preview">').join('');
+        renderPreviews();
+      };
+      const renderPreviews = () => {
+        window.__attached = pendingFiles.map((f) => `${f.name}:${f.type}:${f.size}`);
+        previews.innerHTML = pendingFiles
+          .map((_, i) => `<div class="attachment-preview"><img src="blob:preview"><button data-i="${i}" aria-label="Remove attachment">×</button></div>`)
+          .join('');
+        previews.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+          pendingFiles.splice(Number(b.dataset.i), 1);
+          renderPreviews();
+        }));
         refresh();
       };
       if (window.__fixtureAcceptsPaste !== false) {
