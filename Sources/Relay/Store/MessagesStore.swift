@@ -339,6 +339,18 @@ final class MessagesStore {
         }
     }
 
+    /// Reactions Relay offers; Google's own menu decides what actually works.
+    static let reactionChoices = ["👍", "❤️", "😂", "😮", "😢", "😡"]
+
+    func react(_ emoji: String, to message: Message) async {
+        guard let id = selectedID, !message.isPending, message.kind == .message else { return }
+        do {
+            try await bridge.react(with: emoji, toMessage: message.id, in: id)
+        } catch {
+            showError(error.localizedDescription)
+        }
+    }
+
     func removeAttachment(at index: Int) async {
         guard let id = selectedID, var names = pendingAttachments[id], names.indices.contains(index) else { return }
         if await bridge.removeAttachment(at: index, in: id) {

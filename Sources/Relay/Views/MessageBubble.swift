@@ -5,9 +5,59 @@ struct MessageBubble: View {
     let message: Message
     let showTail: Bool
 
+    @Environment(MessagesStore.self) private var store
+    @State private var isHovering = false
+    @State private var showsReactionPicker = false
+
     private var reactions: [Reaction] { message.reactions ?? [] }
+    private var canReact: Bool { !message.isPending && message.kind == .message }
 
     var body: some View {
+        HStack(spacing: 4) {
+            if message.outgoing { reactButton }
+            bubble
+            if !message.outgoing { reactButton }
+        }
+        .onHover { isHovering = $0 }
+    }
+
+    /// Smiley that appears beside the message on hover.
+    @ViewBuilder
+    private var reactButton: some View {
+        if canReact {
+            Button {
+                showsReactionPicker.toggle()
+            } label: {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(.quaternary))
+            }
+            .buttonStyle(.plain)
+            .opacity(isHovering || showsReactionPicker ? 1 : 0)
+            .help("React")
+            .accessibilityLabel("React to message")
+            .popover(isPresented: $showsReactionPicker, arrowEdge: .top) {
+                HStack(spacing: 2) {
+                    ForEach(MessagesStore.reactionChoices, id: \.self) { emoji in
+                        Button(emoji) { choose(emoji) }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 22))
+                            .padding(4)
+                    }
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    private func choose(_ emoji: String) {
+        showsReactionPicker = false
+        Task { await store.react(emoji, to: message) }
+    }
+
+    private var bubble: some View {
         content
             // Badge hangs off the bottom corner opposite the tail.
             .overlay(alignment: message.outgoing ? .bottomLeading : .bottomTrailing) {
@@ -55,6 +105,14 @@ struct MessageBubble: View {
             }
         }
         .contextMenu {
+            if canReact {
+                Menu("React") {
+                    ForEach(MessagesStore.reactionChoices, id: \.self) { emoji in
+                        Button(emoji) { choose(emoji) }
+                    }
+                }
+                Divider()
+            }
             if !message.text.isEmpty {
                 Button("Copy") {
                     NSPasteboard.general.clearContents()

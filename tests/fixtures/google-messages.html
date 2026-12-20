@@ -61,6 +61,7 @@
               ${x.avatar ? `<mws-avatar><img alt="${x.avatar}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></mws-avatar>` : ''}
               ${x.lottie ? `<mws-message-part-router><mws-lottie-animation data-src="${x.lottie}"></mws-lottie-animation></mws-message-part-router>` : ''}
               ${x.bigEmoji ? `<mws-message-part-router><img aria-label="${x.bigEmoji}" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="64" height="64"></mws-message-part-router>` : ''}
+              <mws-message-actions><button aria-label="Add reaction" data-react="${x.id}">☺</button></mws-message-actions>
               <mws-text-message-part ${x.aria ? `aria-label="${x.aria}"` : ''}><div class="text-msg-content">${x.text}</div></mws-text-message-part>
               ${x.img ? `<mws-image-message-part><img src="${x.img}">${x.brokenImg ? '<img src="blob:https://messages.google.com/revoked">' : ''}</mws-image-message-part>` : ''}
               ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}
@@ -160,6 +161,23 @@
       renderList();
     }
     function render() { renderList(); renderThread(); }
+    // Reaction menu: an overlay with one button per emoji, like Material's cdk overlay.
+    document.addEventListener('click', (e) => {
+      const opener = e.target.closest('[data-react]');
+      const pick = e.target.closest('[data-pick]');
+      if (opener) {
+        document.querySelector('.cdk-overlay-pane')?.remove();
+        const pane = document.createElement('div');
+        pane.className = 'cdk-overlay-pane';
+        pane.innerHTML = ['😍', '😂', '👍'].map((m) => `<button aria-label="${m}" data-pick="${m}" data-for="${opener.dataset.react}">${m}</button>`).join('');
+        document.body.appendChild(pane);
+      } else if (pick) {
+        const m = Object.values(convs).flatMap((c) => c.msgs).find((x) => x.id === pick.dataset.for);
+        m.reactions = [...(m.reactions || []), [pick.dataset.pick, 'You']];
+        document.querySelector('.cdk-overlay-pane')?.remove();
+        render();
+      }
+    });
     function route() {
       if (location.pathname.endsWith('/conversations/new')) {
         document.getElementById('main').innerHTML = `<mw-contact-chips-input><input></mw-contact-chips-input><div id="sug"></div>`;

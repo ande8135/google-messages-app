@@ -129,6 +129,16 @@ test('shows emoji that Google draws as pictures', async () => {
   await page.close();
 });
 
+test('reacts to a message through Google’s reaction menu', async () => {
+  await load();
+  assert.equal(await page.evaluate(() => window.__relay.reactToMessage('101', 'm1', '👍')), true);
+  await settle();
+  const m1 = latest('thread').messages.find((m) => m.id === 'm1');
+  assert.deepEqual(m1.reactions.map((r) => r.emoji), ['👍']);
+  await assert.rejects(page.evaluate(() => window.__relay.reactToMessage('101', 'm1', '😡')), /doesn.t offer/);
+  await page.close();
+});
+
 test('removes a pending attachment from the composer', async () => {
   await load();
   const b64 = Buffer.from('hi').toString('base64');

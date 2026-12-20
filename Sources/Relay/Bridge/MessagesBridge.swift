@@ -101,6 +101,15 @@ final class MessagesBridge: NSObject {
         var attachments: Int
     }
 
+    /// Reacts to (or, if already yours, un-reacts) a message with an emoji.
+    func react(with emoji: String, toMessage messageID: String, in conversationID: String) async throws {
+        _ = try await call(
+            "reactToMessage",
+            "reactToMessage(conversationId, messageId, emoji)",
+            ["conversationId": conversationID, "messageId": messageID, "emoji": emoji]
+        )
+    }
+
     /// Removes the pending attachment at `index` from Google's composer
     /// (all of them when `index` is nil). Returns false if Google offered no way to.
     func removeAttachment(at index: Int?, in conversationID: String) async -> Bool {

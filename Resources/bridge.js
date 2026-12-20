@@ -989,6 +989,75 @@
     button.dispatchEvent(new MouseEvent('click', { ...base, detail: 1 }));
   }
 
+  // ---------- Reacting ----------
+  const plainEmoji = (e) => (e || '').replace(/[\ufe0e\ufe0f]/g, '');
+  const hoverOver = (el) => {
+    for (const type of ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'mousemove']) {
+      el.dispatchEvent(new MouseEvent(type, { bubbles: type !== 'pointerenter' && type !== 'mouseenter', composed: true }));
+    }
+  };
+  const ownLabel = (n) =>
+    [n.getAttribute('aria-label'), n.getAttribute('title'), n.getAttribute('data-emoji'), n.textContent, ...[...n.querySelectorAll('img')].map((i) => i.getAttribute('aria-label') || i.getAttribute('alt'))]
+      .filter(Boolean)
+      .join(' ');
+
+  function reactionMenuRoots() {
+    return [...document.querySelectorAll('mw-message-reactions-menu, .cdk-overlay-pane, [role="menu"], [role="listbox"]')].filter(
+      (n) => !n.closest('mws-message-wrapper')
+    );
+  }
+
+  /** Controls inside Google's open reaction menu, with their labels (emoji or words). */
+  function reactionMenuOptions() {
+    const out = [];
+    for (const root of reactionMenuRoots()) {
+      for (const n of root.querySelectorAll('button, [role="button"], [role="menuitem"], [role="option"], img[aria-label], [data-emoji]')) {
+        const label = clean(ownLabel(n));
+        if (label) out.push({ node: n.closest('button, [role="button"], [role="menuitem"], [role="option"]') || n, label });
+      }
+    }
+    return out;
+  }
+
+  /** Adds (or, if already yours, removes) an emoji reaction on a message through Google's own menu. */
+  async function reactToMessage(conversationId, messageId, emoji) {
+    if (conversationId && !(await openConversation(conversationId))) throw new Error('Could not open the conversation.');
+    const sel = `[msg-id="${CSS.escape(messageId)}"]`;
+    const wrapper = await waitFor(() => document.querySelector(sel), 3000);
+    if (!wrapper) throw new Error('That message is no longer on screen in Google Messages.');
+    wrapper.scrollIntoView({ block: 'nearest' });
+    const before = JSON.stringify(reactionsOf(wrapper, SEL.messageWrapper.join(',')));
+
+    hoverOver(wrapper);
+    for (const child of wrapper.querySelectorAll('.msg-row, mws-message-part-router, mws-message-part-content')) hoverOver(child);
+    const actions = await waitFor(() => wrapper.querySelector('mws-message-actions'), 1500);
+    const opener = actions && [...actions.querySelectorAll('button, [role="button"]')].find((b) => /react|emoji|smil/i.test(`${ownLabel(b)} ${b.className} ${[...b.attributes].map((a) => a.name).join(' ')}`));
+    if (!opener) {
+      log('error', `react: no reaction button on the message. actions: ${actions ? outline(actions, 0, 4).join(' / ') : 'none'}`);
+      throw new Error('Google Messages offers no reaction button for this message.');
+    }
+    pressButton(opener);
+
+    const want = plainEmoji(emoji);
+    const option = await waitFor(() => reactionMenuOptions().find((o) => plainEmoji(o.label).includes(want)), 2000);
+    if (!option) {
+      const offered = [...new Set(reactionMenuOptions().map((o) => o.label.slice(0, 20)))];
+      log('error', `react: ${emoji} not offered. menu options: ${offered.join(' | ') || 'none'}; menus: ${reactionMenuRoots().map((r) => outline(r, 0, 3).join(' / ')).join(' || ').slice(0, 1500)}`);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      throw new Error(offered.length ? `Google Messages doesn’t offer ${emoji}. It offers: ${offered.join(' ')}` : 'Google’s reaction menu didn’t open.');
+    }
+    pressButton(option.node);
+    // Re-find the message each time: the page may replace its element when it updates.
+    const changed = await waitFor(() => {
+      const now = document.querySelector(sel);
+      return now && JSON.stringify(reactionsOf(now, SEL.messageWrapper.join(','))) !== before;
+    }, 3500);
+    log('info', `react: ${emoji} ${changed ? 'applied' : 'clicked, but the message did not change'}`);
+    schedule();
+    if (!changed) throw new Error('Clicked the reaction, but Google Messages did not apply it.');
+    return true;
+  }
+
   function placeCaretAtEnd(el) {
     try {
       el.focus({ preventScroll: true });
@@ -1326,6 +1395,7 @@
     closeConversation,
     attachFiles: command('attachFiles', ['fileInput'], attachFiles),
     removeAttachment,
+    reactToMessage: command('reactToMessage', ['messageWrapper'], reactToMessage),
     startConversation: command('startConversation', ['startChat', 'contactInput', 'contactSuggestion'], startConversation),
     fetchImage,
     loadOlder,
