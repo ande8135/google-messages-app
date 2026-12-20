@@ -88,6 +88,8 @@ struct MessageListView: View {
     @State private var topOffset: CGFloat?
     @State private var bottomOffset: CGFloat?
     @State private var viewportHeight: CGFloat = 0
+    /// How far the newest message is below the visible area (macOS 15+; 0 when unknown).
+    @State private var distanceFromBottom: CGFloat = 0
 
     var body: some View {
         let lastOutgoing = lastOutgoingIndex
@@ -162,6 +164,7 @@ struct MessageListView: View {
             }
             .modifier(ScrollPositionTracker { distance in
                 // Exactly how far the end of the thread is below the visible area.
+                distanceFromBottom = distance
                 if isSettled { isNearBottom = distance < 60 }
             })
             .onPreferenceChange(ThreadTopKey.self) { minY in
@@ -210,12 +213,17 @@ struct MessageListView: View {
     private func jumpToBottom(_ proxy: ScrollViewProxy) {
         isNearBottom = true
         Task {
-            for delay in [0, 60, 150, 300] {
-                try? await Task.sleep(for: .milliseconds(delay))
-                withAnimation(delay == 0 ? .easeOut(duration: 0.25) : nil) {
+            // Row heights are estimated until built, so one scroll can stop short. Keep
+            // scrolling until the newest message really is in view (or give up after ~2 s).
+            for step in 0..<24 {
+                try? await Task.sleep(for: .milliseconds(step == 0 ? 0 : 80))
+                if step >= 3, Self.hasScrollGeometry, distanceFromBottom < 4 { break }
+                withAnimation(step == 0 ? .easeOut(duration: 0.25) : nil) {
                     proxy.scrollTo(Self.bottomID, anchor: .bottom)
                 }
+                if step >= 3, !Self.hasScrollGeometry { break }
             }
+            isNearBottom = Self.hasScrollGeometry ? distanceFromBottom < 60 : true
         }
     }
 
