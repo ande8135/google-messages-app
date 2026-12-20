@@ -1001,10 +1001,46 @@
       .filter(Boolean)
       .join(' ');
 
+  const REACT_KEYWORDS = {
+    '👍': /thumb|like|1f44d/i,
+    '👎': /thumb.*down|dislike|1f44e/i,
+    '❤': /heart(?!.*eyes)|love|2764/i,
+    '😍': /heart.?eyes|1f60d/i,
+    '😂': /joy|laugh|tears|1f602/i,
+    '😮': /surpris|open.?mouth|wow|1f62e/i,
+    '😢': /cry|sad|tear|1f622/i,
+    '😡': /angry|rage|pout|mad|1f621|1f620/i,
+  };
+
+  /** The open reaction menu: Google's overlay panels only (never the conversation or message lists). */
   function reactionMenuRoots() {
-    return [...document.querySelectorAll('mw-message-reactions-menu, .cdk-overlay-pane, [role="menu"], [role="listbox"]')].filter(
-      (n) => !n.closest('mws-message-wrapper')
+    const roots = [...document.querySelectorAll('mw-message-reactions-menu, .cdk-overlay-pane, .mat-mdc-menu-panel')];
+    return roots.filter(
+      (n) =>
+        !n.closest('mws-message-wrapper, mws-conversations-list, mws-messages-list, mws-message-compose') &&
+        !n.querySelector('mws-conversation-list-item, mws-message-wrapper')
     );
+  }
+
+  /** Everything that could name an option: labels, picture sources, emoji data. */
+  function optionText(n) {
+    const bits = [ownLabel(n)];
+    for (const el of [n, ...n.querySelectorAll('img, [data-emoji], [data-e2e-reaction-emoji], [class]')]) {
+      for (const attr of ['src', 'data-emoji', 'data-e2e-reaction-emoji', 'alt', 'aria-label', 'class']) {
+        const v = el.getAttribute && el.getAttribute(attr);
+        if (v && !v.startsWith('data:')) bits.push(v);
+      }
+    }
+    return clean(bits.join(' '));
+  }
+
+  function matchesEmoji(option, emoji) {
+    const plain = plainEmoji(emoji);
+    if (plainEmoji(option.label).includes(plain)) return true;
+    const hex = [...plain].map((c) => c.codePointAt(0).toString(16)).join('[-_]');
+    if (new RegExp(`(^|[^0-9a-f])${hex}([^0-9a-f]|$)`, 'i').test(option.hay)) return true;
+    const key = REACT_KEYWORDS[plain];
+    return !!key && key.test(option.hay);
   }
 
   /** Controls inside Google's open reaction menu, with their labels (emoji or words). */
@@ -1013,7 +1049,9 @@
     for (const root of reactionMenuRoots()) {
       for (const n of root.querySelectorAll('button, [role="button"], [role="menuitem"], [role="option"], img[aria-label], [data-emoji]')) {
         const label = clean(ownLabel(n));
-        if (label) out.push({ node: n.closest('button, [role="button"], [role="menuitem"], [role="option"]') || n, label });
+        const node = n.closest('button, [role="button"], [role="menuitem"], [role="option"]') || n;
+        const hay = optionText(node);
+        if (label || hay) out.push({ node, label: label || hay.slice(0, 30), hay });
       }
     }
     return out;
@@ -1105,7 +1143,7 @@
   /** Picks the emoji in Google's menu: scripted first, else returns where to click. */
   async function reactPick(messageId, emoji, scripted = true) {
     const want = plainEmoji(emoji);
-    const find = () => reactionMenuOptions().find((o) => plainEmoji(o.label).includes(want));
+    const find = () => reactionMenuOptions().find((o) => matchesEmoji(o, emoji));
     let option = find();
     if (!option) {
       // Not in the quick row: try the menu's "more" control, if it has one.
@@ -1116,10 +1154,16 @@
       }
     }
     if (!option) {
-      const offered = [...new Set(reactionMenuOptions().map((o) => o.label.slice(0, 20)))];
-      log('error', `react: ${emoji} not offered. menu options: ${offered.join(' | ') || 'none'}; menus: ${reactionMenuRoots().map((r) => outline(r, 0, 3).join(' / ')).join(' || ').slice(0, 1500)}`);
+      const offered = [...new Set(reactionMenuOptions().map((o) => o.label.slice(0, 20)))].slice(0, 12);
+      const overlay = document.querySelector('.cdk-overlay-container');
+      log(
+        'error',
+        `react: ${emoji} not offered. menu options (${offered.length}): ${offered.join(' | ') || 'none'}; ` +
+          `menus: ${reactionMenuRoots().map((r) => outline(r, 0, 4).join(' / ')).join(' || ').slice(0, 1200)}; ` +
+          `overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 1200) : 'none'}`
+      );
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-      throw new Error(offered.length ? `Google Messages doesn’t offer ${emoji}. It offers: ${offered.join(' ')}` : 'Google’s reaction menu didn’t open.');
+      throw new Error(offered.length ? `Google Messages doesn’t offer ${emoji}. It offers: ${offered.slice(0, 8).join(' ')}` : 'Google’s reaction menu didn’t open.');
     }
     if (scripted) {
       pressButton(option.node);
