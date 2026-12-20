@@ -88,8 +88,8 @@ struct MessageListView: View {
     @State private var topOffset: CGFloat?
     @State private var bottomOffset: CGFloat?
     @State private var viewportHeight: CGFloat = 0
-    /// How far the newest message is below the visible area (macOS 15+; 0 when unknown).
-    @State private var distanceFromBottom: CGFloat = 0
+    /// Whether the end-of-thread marker is on screen (macOS 15+): the newest message is in view.
+    @State private var markerVisible = false
     /// Asks the thread to scroll to its true end (see `ThreadEndScroller`).
     @State private var endRequest = ScrollRequest()
 
@@ -123,6 +123,10 @@ struct MessageListView: View {
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
+                        .modifier(MarkerVisibility { visible in
+                            markerVisible = visible
+                            if isSettled { isNearBottom = visible }
+                        })
                         .background(GeometryReader { geo in
                             Color.clear.preference(key: ThreadBottomKey.self, value: geo.frame(in: .named(Self.space)).maxY)
                         })
@@ -165,11 +169,7 @@ struct MessageListView: View {
                 if !Self.hasScrollGeometry, isSettled { isNearBottom = maxY.map { $0 - viewportHeight < 120 } ?? false }
             }
             .modifier(ThreadEndScroller(request: endRequest))
-            .modifier(ScrollPositionTracker { distance in
-                // Exactly how far the end of the thread is below the visible area.
-                distanceFromBottom = distance
-                if isSettled { isNearBottom = distance < 24 }
-            })
+
             .onPreferenceChange(ThreadTopKey.self) { minY in
                 topOffset = minY
                 // Top of the thread scrolled into view: ask Google for older messages.
@@ -227,11 +227,11 @@ struct MessageListView: View {
             // until the scrollbar is really at the end (or give up after ~2 s).
             for step in 0..<24 {
                 try? await Task.sleep(for: .milliseconds(step == 0 ? 0 : 80))
-                if step >= 2, Self.hasScrollGeometry, distanceFromBottom < 1.5 { break }
+                if step >= 2, Self.hasScrollGeometry, markerVisible { break }
                 scrollToEnd(proxy, animated: step == 0)
                 if step >= 3, !Self.hasScrollGeometry { break }
             }
-            isNearBottom = Self.hasScrollGeometry ? distanceFromBottom < 24 : true
+            isNearBottom = Self.hasScrollGeometry ? markerVisible : true
         }
     }
 
@@ -311,19 +311,14 @@ private struct ThreadViewportKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
-/// Reports how far the bottom of the scrolled content is below the bottom of the visible
-/// area (0 when the newest message is in view). Uses the scroll view's own geometry (macOS 15+).
-private struct ScrollPositionTracker: ViewModifier {
-    let onChange: (CGFloat) -> Void
+/// Reports whether the end-of-thread marker is on screen (macOS 15+), which is when
+/// the newest message is in view and "jump to latest" isn't needed.
+private struct MarkerVisibility: ViewModifier {
+    let onChange: (Bool) -> Void
 
     func body(content: Content) -> some View {
         if #available(macOS 15.0, *) {
-            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
-                let bottomEdge = geometry.contentSize.height + geometry.contentInsets.bottom
-                return bottomEdge - (geometry.contentOffset.y + geometry.containerSize.height)
-            } action: { _, distance in
-                onChange(distance)
-            }
+            content.onScrollVisibilityChange(threshold: 0.5) { visible in onChange(visible) }
         } else {
             content
         }
