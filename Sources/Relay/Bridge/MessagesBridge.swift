@@ -359,7 +359,7 @@ final class MessagesBridge: NSObject {
     }
 
     func boxState() async -> BoxState? {
-        await exclusive {
+        await exclusive { () async -> BoxState? in
             guard let state = try? await call("sendState", "sendState()", logFailures: false) as? [String: Any] else { return nil }
             let count = (state["attachments"] as? NSNumber)?.intValue ?? 0
             return BoxState(
