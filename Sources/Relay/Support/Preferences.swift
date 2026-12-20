@@ -8,6 +8,7 @@ enum Prefs {
     static let showMenuBarExtra = "showMenuBarExtra"
     static let webTheme = "webTheme"
     static let keepLocalCopy = "keepLocalCopy"
+    static let showLinkPreviews = "showLinkPreviews"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -17,6 +18,7 @@ enum Prefs {
             showMenuBarExtra: true,
             webTheme: true,
             keepLocalCopy: true,
+            showLinkPreviews: false,
         ])
     }
 

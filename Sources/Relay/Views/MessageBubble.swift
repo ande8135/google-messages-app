@@ -102,8 +102,15 @@ struct MessageBubble: View {
                     .background(bubbleBackground)
                     .opacity(message.isPending ? 0.7 : 1)
                 }
+                if let link = firstLink {
+                    LinkCard(url: link)
+                }
             }
         }
+        // Links only ever open web, mail and phone addresses in other apps.
+        .environment(\.openURL, OpenURLAction { url in
+            NavigationPolicy.isSafeExternalScheme(url) ? .systemAction : .discarded
+        })
         .contextMenu {
             if canReact {
                 Menu("React") {
@@ -120,6 +127,10 @@ struct MessageBubble: View {
                 }
             }
         }
+    }
+
+    private var firstLink: URL? {
+        message.text.isEmpty || message.isEmojiOnly ? nil : MessageLinks.urls(in: message.text).first
     }
 
     /// "7:13 PM", or "Sending…" for a message still on its way.
