@@ -81,6 +81,13 @@ struct MainSplitView: View {
             }
         }
         .searchable(text: $store.searchText, placement: .sidebar, prompt: "Search")
+        .overlay {
+            if let viewer = store.imageViewer {
+                ImageViewerOverlay(viewer: viewer)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: store.imageViewer)
     }
 }
 

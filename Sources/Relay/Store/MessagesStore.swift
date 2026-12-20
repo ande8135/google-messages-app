@@ -21,6 +21,8 @@ final class MessagesStore {
     var drafts: [String: String] = [:]
     var pendingAttachments: [String: [String]] = [:]
     var errorMessage: String?
+    /// The in-app photo viewer, when open.
+    var imageViewer: ImageViewerState?
     var isAppActive = true
 
     /// Optimistic bubbles per conversation until Google Messages shows them.
@@ -90,6 +92,7 @@ final class MessagesStore {
 
     func select(_ id: String?) {
         guard id != selectedID else { return }
+        imageViewer = nil
         selectedID = id
         guard let id else { return }
         notifications.clear(conversationID: id)
@@ -205,9 +208,65 @@ final class MessagesStore {
         return image
     }
 
+    // MARK: - Photo viewer
+
+    /// Opens the viewer on `source`, with every photo in the thread reachable by ← →.
+    func showImage(_ source: String) {
+        let all = (visibleMessages ?? []).flatMap(\.images)
+        let sources = all.contains(source) ? all : [source]
+        imageViewer = ImageViewerState(sources: sources, index: sources.firstIndex(of: source) ?? 0)
+    }
+
+    func stepImage(_ offset: Int) {
+        guard var viewer = imageViewer else { return }
+        viewer.index = min(max(viewer.index + offset, 0), viewer.sources.count - 1)
+        imageViewer = viewer
+    }
+
+    func closeImageViewer() {
+        imageViewer = nil
+    }
+
+    func copyImage(_ source: String) async {
+        guard let image = await image(for: source) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
+    }
+
+    func saveImage(_ source: String) async {
+        guard let data = await bridge.imageData(for: source) else {
+            showError("Couldn’t load that photo.")
+            return
+        }
+        let ext = Self.fileExtension(for: data)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Photo.\(ext)"
+        if let type = UTType(filenameExtension: ext) { panel.allowedContentTypes = [type] }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try data.write(to: url)
+        } catch {
+            showError(error.localizedDescription)
+        }
+    }
+
+    /// Guesses the image format from its first bytes (blob: URLs carry no file name).
+    static func fileExtension(for data: Data) -> String {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" }
+        if bytes.starts(with: [0x47, 0x49, 0x46]) { return "gif" }
+        if bytes.count >= 12, bytes[0...3] == [0x52, 0x49, 0x46, 0x46], bytes[8...11] == [0x57, 0x45, 0x42, 0x50] { return "webp" }
+        if bytes.count >= 12, bytes[4...7] == [0x66, 0x74, 0x79, 0x70] {
+            let brand = String(decoding: bytes[8...11], as: UTF8.self)
+            return ["heic", "heix", "mif1", "msf1"].contains(brand) ? "heic" : "mp4"
+        }
+        return "jpg"
+    }
+
     func openImage(_ source: String) async {
         guard let data = await bridge.imageData(for: source) else { return }
-        let ext = NSImage(data: data).map { _ in "jpg" } ?? "bin"
+        let ext = Self.fileExtension(for: data)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Relay-\(UUID().uuidString).\(ext)")
         do {
             try data.write(to: url)
@@ -268,4 +327,14 @@ final class MessagesStore {
             pendingSends[id] = pending
         }
     }
+}
+
+
+struct ImageViewerState: Equatable {
+    var sources: [String]
+    var index: Int
+
+    var current: String { sources[index] }
+    var hasPrevious: Bool { index > 0 }
+    var hasNext: Bool { index < sources.count - 1 }
 }

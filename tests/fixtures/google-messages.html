@@ -15,13 +15,22 @@
         { id: 'm3', out: false, text: 'Lunch tomorrow?' },
       ]},
       '202': { name: 'Grace Hopper', unread: false, msgs: [{ id: 'g1', out: true, text: 'See you soon' }] },
+      // Group chat. Names come from the avatar on the last message of a run (Alice)
+      // or from the accessibility label (Bob), the two layouts senderOf() handles.
+      '404': { name: 'Alice, Bob', group: true, unread: false, msgs: [
+        { id: 'x1', out: false, text: 'First from Alice' },
+        { id: 'x2', out: false, text: 'Second from Alice', avatar: 'Alice' },
+        { id: 'x3', out: true, text: 'Mine' },
+        { id: 'x4', out: false, text: 'Hey all', aria: 'Bob said: Hey all' },
+        { id: 'x5', out: false, text: 'Bob again' },
+      ]},
     };
     const lastText = (c) => c.msgs.at(-1);
     function renderList() {
       document.getElementById('list').innerHTML = Object.entries(convs).map(([id, c]) => `
         <mws-conversation-list-item>
           <a class="list-item ${c.unread ? 'unread' : ''}" href="/web/conversations/${id}">
-            <mws-avatar><img src="https://lh3.googleusercontent.com/${id}.png"></mws-avatar>
+            ${c.group ? '<mws-conversation-avatar><mws-group-avatar></mws-group-avatar></mws-conversation-avatar>' : `<mws-avatar><img src="https://lh3.googleusercontent.com/${id}.png"></mws-avatar>`}
             <h2 class="name">${c.name}</h2>
             <mws-conversation-snippet>${lastText(c).out ? 'You: ' : ''}${lastText(c).text}</mws-conversation-snippet>
             <mws-relative-timestamp>2:45 PM</mws-relative-timestamp>
@@ -40,7 +49,8 @@
           <mws-tombstone-message-wrapper>Today 2:40 PM</mws-tombstone-message-wrapper>
           ${c.msgs.map((x) => `
             <mws-message-wrapper msg-id="${x.id}" is-outgoing="${x.out}">
-              <mws-text-message-part><div class="text-msg-content">${x.text}</div></mws-text-message-part>
+              ${x.avatar ? `<mws-avatar><img alt="${x.avatar}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></mws-avatar>` : ''}
+              <mws-text-message-part ${x.aria ? `aria-label="${x.aria}"` : ''}><div class="text-msg-content">${x.text}</div></mws-text-message-part>
               ${x.img ? `<mws-image-message-part><img src="${x.img}"></mws-image-message-part>` : ''}
               ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}
             </mws-message-wrapper>`).join('')}

@@ -46,7 +46,8 @@
     messageText: ['.text-msg-content', '[data-e2e-text-message-content]', 'mws-text-message-part', '.text-msg'],
     messageImage: ['mws-image-message-part img', 'mws-media-message-part img', '.image-msg img'],
     messageStatus: ['mws-message-status', '[data-e2e-message-status]', '.msg-status'],
-    messageSender: ['[data-e2e-message-sender]', '.sender-name'],
+    messageSender: ['[data-e2e-message-sender]', '[data-e2e-sender-name]', '.sender-name', '.sender', '.participant-name'],
+    messageAvatar: ['mws-avatar', '[data-e2e-avatar]'],
     messageTime: ['[data-e2e-message-timestamp]', 'mws-relative-timestamp'],
     threadHeader: ['[data-e2e-conversation-header]', 'mw-conversation-header', 'mws-conversation-header'],
     threadTitle: ['[data-e2e-conversation-name]', 'h2', '.title', 'h1'],
@@ -145,11 +146,60 @@
         timestamp: textOf(q(item, SEL.conversationTime)),
         unread: unreadAttr || !!item.querySelector('.unread, [data-e2e-is-unread="true"]'),
         fromMe: /^(you|me)\s*:/i.test(snippet),
-        isGroup: qa(item, SEL.avatar).length > 1 || item.querySelector('[data-e2e-is-group="true"]') !== null,
+        isGroup:
+          qa(item, SEL.avatar).length > 1 ||
+          item.querySelector('mws-group-avatar, [data-e2e-is-group="true"]') !== null,
         avatarURL: src && /^https:\/\//.test(src) ? src : null,
       });
     }
     return out;
+  }
+
+  const SAID = /^(.{1,60}?)\s+(?:said|says|wrote|sent)\b/i;
+  const GENERIC_LABEL = /^(avatar|profile|photo|picture|image|contact|you)\b/i;
+
+  /**
+   * Who sent an incoming message, and how we know. Google's group markup isn't
+   * confirmed, so try an explicit name element, then the avatar's label, then the
+   * message's accessibility label ("Alice said: …").
+   */
+  function senderOf(el) {
+    const explicit = textOf(q(el, SEL.messageSender));
+    if (explicit) return { name: explicit, source: 'selector' };
+    for (const avatar of qa(el, SEL.messageAvatar)) {
+      for (const node of [avatar, ...avatar.querySelectorAll('img, [aria-label], [title]')]) {
+        for (const attr of ['aria-label', 'title', 'alt', 'data-e2e-sender-name']) {
+          const value = clean(node.getAttribute(attr));
+          if (value && value.length <= 60 && !GENERIC_LABEL.test(value)) return { name: value, source: 'avatar' };
+        }
+      }
+    }
+    for (const node of [el, ...el.querySelectorAll('[aria-label]')]) {
+      const match = (node.getAttribute('aria-label') || '').match(SAID);
+      if (match && !/^you$/i.test(match[1].trim())) return { name: clean(match[1]), source: 'aria' };
+    }
+    return null;
+  }
+
+  /**
+   * Shares names within a run of consecutive incoming messages. A name above a
+   * run (selector/aria) applies to the messages after it; an avatar (shown on the
+   * last message of a run) applies to the messages before it.
+   */
+  function fillSenders(messages, found) {
+    let carry = null;
+    for (const m of messages) {
+      if (m.kind !== 'message' || m.outgoing) carry = null;
+      else if (found.has(m.id)) carry = found.get(m.id).source === 'avatar' ? null : m.sender;
+      else if (carry) m.sender = carry;
+    }
+    carry = null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.kind !== 'message' || m.outgoing) carry = null;
+      else if (found.has(m.id)) carry = found.get(m.id).source === 'avatar' ? m.sender : null;
+      else if (carry && !m.sender) m.sender = carry;
+    }
   }
 
   function isOutgoing(el) {
@@ -157,6 +207,8 @@
     if (host) return host.getAttribute('is-outgoing') === 'true';
     return el.classList.contains('outgoing') || !!el.querySelector('.outgoing');
   }
+
+  let lastSenderSources = [];
 
   function scrapeThread() {
     const conversationId = currentConversationId();
@@ -167,6 +219,7 @@
     const title = header ? textOf(q(header, SEL.threadTitle)) || null : null;
     const selector = [...SEL.messageWrapper, ...SEL.separator].join(',');
     const messages = [];
+    const senders = new Map();
     const used = new Set();
     let index = 0;
 
@@ -191,17 +244,23 @@
         .filter((s) => s && !s.startsWith('data:image/svg'));
       if (!parts.length && !images.length) continue;
 
+      const outgoing = isOutgoing(el);
+      const sender = outgoing ? null : senderOf(el);
+      if (sender) senders.set(id, sender);
       messages.push({
         id,
         kind: 'message',
         text: [...new Set(parts)].join('\n'),
-        outgoing: isOutgoing(el),
-        sender: textOf(q(el, SEL.messageSender)) || null,
+        outgoing,
+        sender: sender ? sender.name : null,
         status: textOf(q(el, SEL.messageStatus)) || null,
         timestamp: textOf(q(el, SEL.messageTime)) || null,
         images,
       });
     }
+
+    fillSenders(messages, senders);
+    lastSenderSources = [...senders.values()].map((x) => x.source);
 
     const input = q(document, SEL.composeInput);
     return {
@@ -286,7 +345,7 @@
   }
 
   // Tag/class/attribute-name outline of a subtree (no text, no attribute values).
-  function outline(el, depth = 0, maxDepth = 6, lines = []) {
+  function outline(el, depth = 0, maxDepth = 6, lines = [], withText = false) {
     if (!el || depth > maxDepth || lines.length > 150) return lines;
     const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/).join('.') : '';
     const attrs = [...el.attributes]
@@ -294,8 +353,17 @@
       .filter((n) => n !== 'class' && n !== 'style' && !n.startsWith('_ng'))
       .map((n) => `[${n}]`)
       .join('');
-    lines.push(`${'  '.repeat(depth)}${el.tagName.toLowerCase()}${cls}${attrs}`);
-    for (const child of el.children) outline(child, depth + 1, maxDepth, lines);
+    let extra = '';
+    if (withText) {
+      // Lengths and label shapes only, never the text itself.
+      const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).join('');
+      if (own) extra += ` {text:${own.length}}`;
+      const label = el.getAttribute('aria-label');
+      if (label) extra += SAID.test(label) ? ' {aria-label:"<name> said…"}' : ` {aria-label:${label.length}}`;
+      for (const attr of ['alt', 'title']) if (el.getAttribute(attr)) extra += ` {${attr}:${el.getAttribute(attr).length}}`;
+    }
+    lines.push(`${'  '.repeat(depth)}${el.tagName.toLowerCase()}${cls}${attrs}${extra}`);
+    for (const child of el.children) outline(child, depth + 1, maxDepth, lines, withText);
     return lines;
   }
 
@@ -316,6 +384,19 @@
         },
         selectors: selectorReport(),
         composeOutline: composeRoot ? outline(composeRoot) : 'compose area not found',
+        incomingMessageOutline: (() => {
+          const incoming = [...document.querySelectorAll('[is-outgoing="false"]')];
+          // Prefer one that shows an avatar (end of a run) to reveal where names live.
+          const pick = incoming.find((el) => q(el, SEL.messageAvatar)) || incoming[0];
+          return pick ? outline(pick, 0, 9, [], true) : 'no incoming message found';
+        })(),
+        senderSources: (() => {
+          scrapeThread();
+          const counts = { selector: 0, avatar: 0, aria: 0 };
+          for (const source of lastSenderSources) counts[source] += 1;
+          return counts;
+        })(),
+        lottieAnimations: document.querySelectorAll('mws-lottie-animation').length,
         composeButtons: composeRoot
           ? [...composeRoot.querySelectorAll('button')].map(
               (b) => `${b.getAttribute('aria-label') || '?'}${isEnabled(b) ? '' : ' (disabled)'}`

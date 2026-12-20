@@ -46,8 +46,12 @@ own app, not as a browser tab.
 
 - Conversation list with photos or initials, unread dots, snippets, times and search (⌘F)
 - Message thread with grouped bubbles, date separators, Delivered/Read status, a
-  typing indicator, inline photos (double-click to open), clickable links, large
+  typing indicator, inline photos, clickable links, large
   emoji-only messages, and earlier messages loaded as you scroll up
+- Click a photo to view it larger in Relay. Pinch, double-click or ⌘+/⌘− to zoom,
+  ← → for the conversation's other photos, Esc to close. From there you can open it
+  in Preview, copy it or save it. Right-click a photo for the same options
+- Group chats show who sent each message
 - Send with Return. Attach with **+**, ⇧⌘A, or by dragging files onto the conversation
 - New conversation (⌘N) by contact name or phone number
 - Native notifications grouped per conversation, with **Reply** and **Mark as Read**

@@ -102,8 +102,16 @@ struct MessageImageView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: 280, maxHeight: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .onTapGesture(count: 2) { Task { await store.openImage(source) } }
-                    .help("Double-click to open")
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .onTapGesture { store.showImage(source) }
+                    .help("Click to view larger")
+                    .contextMenu {
+                        Button("View Larger") { store.showImage(source) }
+                        Button("Open in Preview") { Task { await store.openImage(source) } }
+                        Divider()
+                        Button("Copy Photo") { Task { await store.copyImage(source) } }
+                        Button("Save Photo…") { Task { await store.saveImage(source) } }
+                    }
             } else {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(.quaternary)

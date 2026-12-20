@@ -42,7 +42,8 @@ test('reports ready phase and scrapes the conversation list', async () => {
   await settle();
   assert.equal(latest('phase').phase, 'ready');
   const convs = latest('conversations');
-  assert.equal(convs.length, 2);
+  assert.equal(convs.length, 3);
+  assert.equal(convs.find((c) => c.id === '404').isGroup, true);
   assert.deepEqual(convs[0], {
     id: '101',
     name: 'Ada Lovelace',
@@ -199,11 +200,33 @@ test('diagnose reports selectors and structure without message text', async () =
   await page.evaluate(() => window.__relay.openConversation('101'));
   const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
   assert.equal(report.phase, 'ready');
-  assert.equal(report.counts.conversations, 2);
+  assert.equal(report.counts.conversations, 3);
   assert.ok(report.selectors.composeInput.some((s) => s.endsWith('→ 1')));
   assert.ok(report.customElements.includes('mws-message-compose'));
   assert.ok(report.composeOutline.some((l) => l.trim().startsWith('div.input') && l.includes('[contenteditable]')));
   assert.deepEqual(report.composeButtons, ['Emoji', 'Attach files', 'Send SMS (disabled)']);
   assert.ok(!JSON.stringify(report).includes('Lunch tomorrow'), 'must not leak message text');
+  await page.close();
+});
+
+test('finds group chat senders from avatars and accessibility labels', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('404'));
+  await settle();
+  const msgs = latest('thread').messages.filter((m) => m.kind === 'message');
+  assert.deepEqual(
+    msgs.map((m) => [m.text, m.sender]),
+    [
+      ['First from Alice', 'Alice'], // filled backward from the avatar at the end of the run
+      ['Second from Alice', 'Alice'],
+      ['Mine', null],
+      ['Hey all', 'Bob'], // from "Bob said: …"
+      ['Bob again', 'Bob'], // filled forward
+    ]
+  );
+  const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
+  assert.deepEqual(report.senderSources, { selector: 0, avatar: 1, aria: 1 });
+  assert.ok(report.incomingMessageOutline.some((l) => l.includes('img') && l.includes('{alt:5}')));
+  assert.ok(!JSON.stringify(report).includes('Second from Alice'), 'must not leak message text');
   await page.close();
 });
