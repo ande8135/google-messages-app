@@ -24,14 +24,14 @@ done
 
 echo "▸ Compiling (release, ${ARCHS[*]})"
 swift build -c release "${ARCHS[@]}"
-BIN_DIR="$(swift build -c release "${ARCHS[@]}" --show-bin-path)"
+BIN_DIR="$(swift build -c release "${ARCHS[@]}" --show-bin-path 2>/dev/null)"
 
 APP="dist/${APP_NAME}.app"
 echo "▸ Assembling ${APP}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
-cp Resources/bridge.js Resources/theme.css "$APP/Contents/Resources/"
+cp Resources/bridge.js Resources/page-shim.js Resources/theme.css "$APP/Contents/Resources/"
 sed -e "s/__BUNDLE_ID__/$BUNDLE_ID/" -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD_NUMBER/" \
   Resources/Info.plist > "$APP/Contents/Info.plist"
 
@@ -45,7 +45,9 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 echo "▸ Signing (ad hoc)"
-codesign --force --sign - --timestamp=none "$APP"
+# Hardened runtime. Set SIGN_IDENTITY (e.g. a self-signed "Relay Dev" certificate from Keychain Access)
+# so the signature stays the same across rebuilds; macOS then keeps notification permission and login item.
+codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" --timestamp=none "$APP"
 
 echo "✓ Built $APP"
 

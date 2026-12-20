@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import WebKit
 
 /// Owns the (normally invisible) WKWebView running Google Messages for Web,
@@ -11,12 +12,20 @@ final class MessagesBridge: NSObject {
     private static let safariUserAgentSuffix = "Version/18.2 Safari/605.1.15"
 
     let webView: WKWebView
+    /// Relay's scripts run in their own JavaScript world: the page (Google's scripts,
+    /// or anything a link might load) can't see `window.__relay` or the message channel.
+    private static let world = WKContentWorld.world(name: "relay")
 
     var onConversations: (([Conversation]) -> Void)?
     var onThread: ((ThreadSnapshot) -> Void)?
     var onPhase: ((PhaseSnapshot) -> Void)?
 
     private var retryTask: Task<Void, Never>?
+    private var retryCount = 0
+    private var lastPhase: ConnectionPhase = .loading
+    private var pathMonitor: NWPathMonitor?
+    private var wakeObserver: NSObjectProtocol?
+    private var networkWasDown = false
     private var parkingWindow: NSWindow?
 
     override init() {
@@ -38,7 +47,13 @@ final class MessagesBridge: NSObject {
 
         super.init()
 
-        controller.add(ScriptMessageProxy(self), name: "relay")
+        controller.add(ScriptMessageProxy(self), contentWorld: Self.world, name: "relay")
+        // The file-dialog interception has to patch the page's own prototypes.
+        controller.addUserScript(WKUserScript(
+            source: ResourceLoader.text(named: "page-shim", ext: "js"),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         controller.addUserScript(WKUserScript(
             source: Self.themeInstallerScript(),
             injectionTime: .atDocumentEnd,
@@ -47,7 +62,8 @@ final class MessagesBridge: NSObject {
         controller.addUserScript(WKUserScript(
             source: ResourceLoader.text(named: "bridge", ext: "js"),
             injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
+            forMainFrameOnly: true,
+            in: Self.world
         ))
 
         webView.navigationDelegate = self
@@ -62,12 +78,47 @@ final class MessagesBridge: NSObject {
         webView.isInspectable = UserDefaults.standard.bool(forKey: "allowWebInspector")
         #endif
         webView.load(URLRequest(url: Self.homeURL))
+        startWatchingConnectivity()
+    }
+
+    // MARK: - Reconnecting
+
+    /// After sleep, or when the network returns, Google's page often sits on
+    /// "trying to reconnect" or an error. If it isn't connected a few seconds
+    /// later, reload it.
+    private func startWatchingConnectivity() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recoverIfNotConnected(reason: "wake from sleep") }
+        }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let up = path.status == .satisfied
+            Task { @MainActor in
+                guard let self else { return }
+                if up, self.networkWasDown { self.recoverIfNotConnected(reason: "network returned") }
+                self.networkWasDown = !up
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "relay.network"))
+        pathMonitor = monitor
+    }
+
+    private func recoverIfNotConnected(reason: String) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, self.lastPhase != .ready else { return }
+            Log.info("Not connected 4 s after \(reason); reloading Google Messages", category: "web")
+            self.reload()
+        }
     }
 
     // MARK: - Commands
 
     func reload() {
         retryTask?.cancel()
+        lastPhase = .loading
         webView.load(URLRequest(url: Self.homeURL))
     }
 
@@ -341,11 +392,11 @@ final class MessagesBridge: NSObject {
     /// Tells the page whether to read and report the open thread. With no window on
     /// screen only the conversation list is read, which is far cheaper.
     func setObservingThread(_ on: Bool) {
-        webView.evaluateJavaScript("window.__relay && window.__relay.setObserveThread && window.__relay.setObserveThread(\(on));")
+        webView.evaluateJavaScript("window.__relay && window.__relay.setObserveThread && window.__relay.setObserveThread(\(on));", in: nil, in: Self.world, completionHandler: nil)
     }
 
     func loadOlderMessages() {
-        webView.evaluateJavaScript("window.__relay && window.__relay.loadOlder && window.__relay.loadOlder();")
+        webView.evaluateJavaScript("window.__relay && window.__relay.loadOlder && window.__relay.loadOlder();", in: nil, in: Self.world, completionHandler: nil)
     }
 
     /// A JSON report of the page state and which selectors match, for debugging
@@ -422,7 +473,7 @@ final class MessagesBridge: NSObject {
     /// Runs an async JS function body in the page. The JS must return a non-null value.
     private func run(_ body: String, _ arguments: [String: Any] = [:]) async throws -> Any {
         try await withCheckedThrowingContinuation { continuation in
-            webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: .page) { result in
+            webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: Self.world) { result in
                 continuation.resume(with: result)
             }
         }
@@ -457,7 +508,10 @@ final class MessagesBridge: NSObject {
         do {
             switch head.type {
             case "phase":
-                onPhase?(try decoder.decode(BridgeEnvelope<PhaseSnapshot>.self, from: data).payload)
+                let snapshot = try decoder.decode(BridgeEnvelope<PhaseSnapshot>.self, from: data).payload
+                lastPhase = snapshot.phase
+                if snapshot.phase == .ready { retryCount = 0 }
+                onPhase?(snapshot)
             case "conversations":
                 onConversations?(try decoder.decode(BridgeEnvelope<[Conversation]>.self, from: data).payload)
             case "thread":
@@ -496,7 +550,10 @@ final class MessagesBridge: NSObject {
     private func scheduleRetry() {
         retryTask?.cancel()
         retryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            // 5 s, 10 s, 20 s … up to 2 minutes, so a long outage doesn't hammer Google.
+            let seconds = min(5 << min(self?.retryCount ?? 0, 5), 120)
+            self?.retryCount += 1
+            try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             self?.reload()
         }
@@ -556,6 +613,7 @@ extension MessagesBridge: WKNavigationDelegate {
         let code = (error as NSError).code
         guard code != NSURLErrorCancelled else { return }
         Log.error("Page failed to load: \(error.localizedDescription) (code \(code))", category: "web")
+        lastPhase = .offline
         onPhase?(PhaseSnapshot(phase: .offline, banner: error.localizedDescription))
         scheduleRetry()
     }
@@ -566,7 +624,7 @@ extension MessagesBridge: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         Log.error("Web content process terminated; reloading", category: "web")
-        reload()
+        scheduleRetry()
     }
 }
 

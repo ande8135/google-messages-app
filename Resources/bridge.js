@@ -1431,28 +1431,31 @@
    * then calls input.click(). Capture that input instead of opening a file dialog.
    */
   function captureFileInput(trigger, timeout = 1500) {
+    // The interception itself runs in the page's own world (page-shim.js); we ask
+    // for it with a DOM event and look for the input it marks.
     return new Promise((resolve) => {
-      const originalClick = HTMLInputElement.prototype.click;
-      const originalPicker = HTMLInputElement.prototype.showPicker;
       let done = false;
+      let poll = null;
       const finish = (el) => {
         if (done) return;
         done = true;
-        HTMLInputElement.prototype.click = originalClick;
-        if (originalPicker) HTMLInputElement.prototype.showPicker = originalPicker;
+        clearInterval(poll);
+        document.dispatchEvent(new CustomEvent('relay-capture-stop'));
         resolve(el || null);
       };
-      const intercept = function (original) {
-        return function () {
-          if (this.type === 'file') return finish(this);
-          return original && original.apply(this, arguments);
-        };
-      };
-      HTMLInputElement.prototype.click = intercept(originalClick);
-      if (originalPicker) HTMLInputElement.prototype.showPicker = intercept(originalPicker);
+      for (const stale of document.querySelectorAll('input[data-relay-orphan]')) stale.remove();
+      for (const stale of document.querySelectorAll('input[data-relay-captured]')) stale.removeAttribute('data-relay-captured');
+      document.dispatchEvent(new CustomEvent('relay-capture-start'));
       try {
         trigger();
       } catch (_) {}
+      poll = setInterval(() => {
+        const el = document.querySelector('input[data-relay-captured]');
+        if (el) {
+          el.removeAttribute('data-relay-captured');
+          finish(el);
+        }
+      }, 30);
       setTimeout(() => finish(q(document, SEL.fileInput)), timeout);
     });
   }

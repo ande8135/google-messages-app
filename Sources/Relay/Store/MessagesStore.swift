@@ -258,6 +258,8 @@ final class MessagesStore {
 
     // MARK: - Selection
 
+    @ObservationIgnored private var selectTask: Task<Void, Never>?
+
     func select(_ id: String?) {
         guard id != selectedID else { return }
         imageViewer = nil
@@ -267,7 +269,11 @@ final class MessagesStore {
         guard let id else { return }
         notifications.clear(conversationID: id)
         let started = Date()
-        Task {
+        // A short pause so skimming with the arrow keys only opens where you stop.
+        selectTask?.cancel()
+        selectTask = Task {
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
             let ok = await bridge.openConversation(id)
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             recordTiming("\(shortID(id)): Google switched conversation in \(ms) ms\(ok ? "" : " (failed)")")

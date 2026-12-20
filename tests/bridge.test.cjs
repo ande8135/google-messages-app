@@ -7,6 +7,7 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const BRIDGE = fs.readFileSync(path.join(__dirname, '..', 'Resources', 'bridge.js'), 'utf8');
+const SHIM = fs.readFileSync(path.join(__dirname, '..', 'Resources', 'page-shim.js'), 'utf8');
 const FIXTURE = fs.readFileSync(path.join(__dirname, 'fixtures', 'google-messages.html'), 'utf8');
 
 let browser;
@@ -31,6 +32,7 @@ async function load(url = 'https://messages.google.com/web/conversations', init 
     route.fulfill({ contentType: 'text/html; charset=utf-8', body: FIXTURE })
   );
   await page.goto(url);
+  await page.addScriptTag({ content: SHIM });
   await page.addScriptTag({ content: BRIDGE });
 }
 
