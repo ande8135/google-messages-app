@@ -40,6 +40,8 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
 struct Reaction: Codable, Hashable, Sendable {
     var emoji: String
     var count: Int
+    /// Who reacted, when Google's labels say (may be empty).
+    var from: [String]?
 }
 
 /// The conversation currently open in the hidden web view.

@@ -237,12 +237,13 @@ test('reads reactions on messages', async () => {
   await settle();
   const msgs = latest('thread').messages;
   assert.deepEqual(msgs.find((m) => m.text === 'Hello Ada').reactions, [
-    { emoji: '❤️', count: 2 },
-    { emoji: '👍', count: 1 },
+    { emoji: '❤️', count: 2, from: ['Lynn Chaffey', 'Mom'] },
+    { emoji: '👍', count: 1, from: ['You'] },
   ]);
   assert.deepEqual(msgs.find((m) => m.text === 'Hi there').reactions, []);
   const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
   assert.deepEqual(report.reactionsFound, ['❤️×2 👍×1']);
+  assert.deepEqual(report.reactionLabels, ['Xxxx Xxxxxxx, Xxx reacted with ❤️', 'Xxx reacted with 👍']);
   await page.close();
 });
 
@@ -288,5 +289,26 @@ test('without the fallback option a scripted press that is ignored is an error',
   });
   const err = await page.evaluate(() => window.__relay.sendMessage('101', 'x').then(() => null, (e) => e.message));
   assert.match(err || '', /did not send/);
+  await page.close();
+});
+
+test('keeps the long form of doubled timestamps (FridayFri)', async () => {
+  await load();
+  await settle();
+  const grace = latest('conversations').find((c) => c.id === '202');
+  assert.equal(grace.timestamp, 'Friday');
+  await page.close();
+});
+
+test('detects unread conversations from bold snippets when there is no unread marker', async () => {
+  await load(undefined, () => {
+    window.__fixtureUnreadByWeight = true;
+  });
+  await settle();
+  const convs = latest('conversations');
+  assert.equal(convs.find((c) => c.id === '101').unread, true);
+  assert.equal(convs.find((c) => c.id === '202').unread, false);
+  const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
+  assert.equal(report.unread.source, 'font-weight');
   await page.close();
 });

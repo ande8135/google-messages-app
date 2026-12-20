@@ -120,32 +120,73 @@
     return 'loading';
   }
 
+  /**
+   * Google renders a long and a short timestamp in one element and hides one with
+   * CSS, so innerText can read "FridayFri" or "December 12Dec 12". Keep the long one.
+   */
+  function cleanTimestamp(text) {
+    const t = clean(text);
+    for (let i = Math.ceil(t.length / 2); i < t.length; i++) {
+      const head = t.slice(0, i).trim();
+      const tail = t.slice(i).trim();
+      if (tail && head.length > tail.length && (head.startsWith(tail) || head.startsWith(tail.replace(/\.$/, '')))) {
+        return head;
+      }
+    }
+    return t;
+  }
+
+  /** Text of the first visible child that has text, else the element's own text. */
+  function visibleTimestamp(el) {
+    if (!el) return '';
+    const parts = [...el.querySelectorAll('*')].filter(
+      (c) => !c.children.length && clean(c.textContent) && c.getClientRects().length && getComputedStyle(c).display !== 'none'
+    );
+    const visible = parts.filter((c) => {
+      const r = c.getBoundingClientRect();
+      return r.width > 1 && r.height > 1;
+    });
+    if (visible.length === 1) return clean(visible[0].textContent);
+    return cleanTimestamp(textOf(el));
+  }
+
+  const weightOf = (el) => (el ? parseInt(getComputedStyle(el).fontWeight, 10) || 400 : 400);
+
+  /** Explicit unread markers on a list item (class, data attribute, label). */
+  function unreadMarker(item, link) {
+    const flagged = [item, link].some(
+      (el) =>
+        el &&
+        (el.classList.contains('unread') ||
+          el.getAttribute('data-e2e-is-unread') === 'true' ||
+          el.getAttribute('is-unread') === 'true' ||
+          /\bunread\b/i.test(el.getAttribute('aria-label') || ''))
+    );
+    return flagged || !!item.querySelector('.unread, [data-e2e-is-unread="true"], [is-unread="true"]');
+  }
+
   function scrapeConversations() {
     const out = [];
     const seen = new Set();
+    const items = [];
     for (const item of qa(document, SEL.conversationItem)) {
       const link = item.matches('a[href]') ? item : q(item, SEL.conversationLink);
       const id = idFromHref(link && link.getAttribute('href'));
       if (!id || seen.has(id)) continue;
       seen.add(id);
 
-      const snippet = textOf(q(item, SEL.conversationSnippet));
+      const snippetEl = q(item, SEL.conversationSnippet);
+      const snippet = textOf(snippetEl);
       const img = q(item, SEL.avatarImg);
       const src = img && img.getAttribute('src');
-      const unreadAttr = [item, link].some(
-        (el) =>
-          el &&
-          (el.classList.contains('unread') ||
-            el.getAttribute('data-e2e-is-unread') === 'true' ||
-            /\bunread\b/i.test(el.getAttribute('aria-label') || ''))
-      );
+      items.push({ snippetEl, nameEl: q(item, SEL.conversationName) });
 
       out.push({
         id,
         name: textOf(q(item, SEL.conversationName)) || 'Unknown',
         snippet: snippet.replace(/\s*\n\s*/g, ' '),
-        timestamp: textOf(q(item, SEL.conversationTime)),
-        unread: unreadAttr || !!item.querySelector('.unread, [data-e2e-is-unread="true"]'),
+        timestamp: visibleTimestamp(q(item, SEL.conversationTime)),
+        unread: unreadMarker(item, link),
         fromMe: /^(you|me)\s*:/i.test(snippet),
         isGroup:
           qa(item, SEL.avatar).length > 1 ||
@@ -153,8 +194,26 @@
         avatarURL: src && /^https:\/\//.test(src) ? src : null,
       });
     }
+
+    // No explicit markers anywhere? Google shows unread conversations in bold:
+    // flag items whose snippet is heavier than the lightest snippet in the list.
+    if (!out.some((c) => c.unread) && items.length > 1) {
+      for (const key of ['snippetEl', 'nameEl']) {
+        const weights = items.map((x) => weightOf(x[key]));
+        const lightest = Math.min(...weights);
+        out.forEach((c, i) => {
+          if (weights[i] >= 500 && weights[i] > lightest) c.unread = true;
+        });
+        if (out.some((c) => c.unread)) break;
+      }
+      unreadSource = out.some((c) => c.unread) ? 'font-weight' : 'none';
+    } else {
+      unreadSource = out.some((c) => c.unread) ? 'marker' : 'none';
+    }
     return out;
   }
+
+  let unreadSource = 'none';
 
   const SAID = /^(.{1,60}?)\s+(?:said|says|wrote|sent)\b/i;
   const GENERIC_LABEL = /^(avatar|profile|photo|picture|image|contact|you)\b/i;
@@ -247,14 +306,49 @@
     return null;
   }
 
+  const REACTION_WORDS =
+    /\b(reacted|reacts|reaction|reactions|with|to|by|from|and|this|that|message|loved|liked|laughed|emphasized|questioned|disliked|an?|the|others?|more|people|person|view|see|all|tap|click|details)\b/gi;
+
+  /** Accessibility labels and tooltips inside a reactions element. */
+  function reactionLabels(node) {
+    const nodes = [node, ...node.querySelectorAll('[aria-label], [title], [data-tooltip], [mattooltip]')];
+    const labels = [];
+    for (const n of nodes) {
+      for (const attr of ['aria-label', 'title', 'data-tooltip', 'mattooltip']) {
+        const v = clean(n.getAttribute(attr));
+        if (v && !labels.includes(v)) labels.push(v);
+      }
+    }
+    return labels;
+  }
+
+  /** "Lynn Chaffey, Mom reacted with ❤️" → ["Lynn Chaffey", "Mom"] */
+  function namesIn(label) {
+    const stripped = graphemes(label)
+      .filter((g) => !EMOJI.test(g) && !/\d/.test(g))
+      .join('')
+      .replace(REACTION_WORDS, ',')
+      .replace(/[():;.]/g, ',');
+    return stripped
+      .split(/,|\s{2,}/)
+      .map((x) => clean(x))
+      .filter((x) => x.length > 1 && /\p{L}/u.test(x) && !/^you$/i.test(x));
+  }
+
   function reactionsOf(el, wrapperSelector) {
     const node = reactionsElement(el, wrapperSelector);
     if (!node) return [];
+    const labels = reactionLabels(node);
     // Prefer visible text; fall back to accessibility labels ("❤️ reaction from Alice").
-    const fromText = parseReactions(node.innerText || node.textContent);
-    if (fromText.length) return fromText;
-    const labels = [node, ...node.querySelectorAll('[aria-label]')].map((n) => n.getAttribute('aria-label') || '').join(' ');
-    return parseReactions(labels);
+    let reactions = parseReactions(node.innerText || node.textContent);
+    if (!reactions.length) reactions = parseReactions(labels.join(' '));
+    for (const r of reactions) {
+      const own = labels.filter((l) => l.includes(r.emoji));
+      const source = own.length ? own : reactions.length === 1 ? labels : [];
+      r.from = [...new Set(source.flatMap(namesIn))];
+      if (/\byou\b/i.test(source.join(' '))) r.from.push('You');
+    }
+    return reactions;
   }
 
   function isOutgoing(el) {
@@ -288,7 +382,7 @@
       used.add(id);
 
       if (SEL.separator.some((s) => el.matches(s))) {
-        const text = textOf(el);
+        const text = cleanTimestamp(textOf(el));
         if (text) messages.push({ id, kind: 'separator', text, outgoing: false, images: [] });
         continue;
       }
@@ -309,7 +403,7 @@
         outgoing,
         sender: sender ? sender.name : null,
         status: textOf(q(el, SEL.messageStatus)) || null,
-        timestamp: textOf(q(el, SEL.messageTime)) || null,
+        timestamp: visibleTimestamp(q(el, SEL.messageTime)) || null,
         images,
         reactions: reactionsOf(el, SEL.messageWrapper.join(',')),
       });
@@ -453,6 +547,24 @@
           return counts;
         })(),
         lottieAnimations: document.querySelectorAll('mws-lottie-animation').length,
+        unread: (() => {
+          const convs = scrapeConversations();
+          const item = q(document, SEL.conversationItem);
+          return {
+            source: unreadSource,
+            count: convs.filter((c) => c.unread).length,
+            snippetWeights: qa(document, SEL.conversationItem)
+              .slice(0, 12)
+              .map((i) => weightOf(q(i, SEL.conversationSnippet))),
+            firstItemOutline: item ? outline(item, 0, 7, [], true) : 'no conversation items',
+          };
+        })(),
+        timestampsSample: scrapeConversations().slice(0, 6).map((c) => c.timestamp),
+        reactionLabels: (() => {
+          // Names masked (capitalized words → Xxxx) so the shape is visible without contacts.
+          const node = q(document, SEL.reactions);
+          return node ? reactionLabels(node).map((l) => l.replace(/\b\p{Lu}[\p{L}'’-]*/gu, (w) => 'X' + 'x'.repeat(Math.max(0, w.length - 1)))) : [];
+        })(),
         reactionsOutline: (() => {
           const node = q(document, SEL.reactions);
           return node ? outline(node, 0, 8, [], true) : 'no reactions on screen';

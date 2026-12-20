@@ -27,6 +27,8 @@ final class MessagesStore {
 
     /// Optimistic bubbles per conversation until Google Messages shows them.
     private var pendingSends: [String: [Message]] = [:]
+    /// Last thread seen per conversation (memory only), shown while a conversation reloads.
+    private var threadCache: [String: [Message]] = [:]
 
     /// Opens the main window; set by the root view (SwiftUI's openWindow action).
     @ObservationIgnored var openMainWindow: (() -> Void)?
@@ -34,6 +36,8 @@ final class MessagesStore {
     @ObservationIgnored private var lastSeen: [String: Conversation] = [:]
     @ObservationIgnored private var hasBaseline = false
     @ObservationIgnored private var lastOlderLoad = Date.distantPast
+    /// When the selected conversation was opened, to log how long Google takes.
+    @ObservationIgnored private var openStartedAt: (id: String, at: Date)?
     @ObservationIgnored private let imageCache = NSCache<NSString, NSImage>()
 
     init() {
@@ -78,9 +82,22 @@ final class MessagesStore {
     }
 
     /// The thread for the selected conversation, once the web view has opened it.
+    /// The selected thread: live from the web view, or the last copy seen while
+    /// Google Messages is still loading it (so opening a conversation is instant).
     var visibleMessages: [Message]? {
-        guard let selectedID, thread.conversationId == selectedID else { return nil }
-        return thread.messages + (pendingSends[selectedID] ?? [])
+        guard let selectedID else { return nil }
+        let pending = pendingSends[selectedID] ?? []
+        if thread.conversationId == selectedID, !thread.messages.isEmpty || threadCache[selectedID] == nil {
+            return thread.messages + pending
+        }
+        guard let cached = threadCache[selectedID] else { return nil }
+        return cached + pending
+    }
+
+    /// True while showing a cached copy of the selected thread.
+    var isShowingCachedThread: Bool {
+        guard let selectedID else { return false }
+        return thread.conversationId != selectedID && threadCache[selectedID] != nil
     }
 
     private func showError(_ message: String) {
@@ -94,6 +111,7 @@ final class MessagesStore {
         guard id != selectedID else { return }
         imageViewer = nil
         selectedID = id
+        openStartedAt = id.map { (id: $0, at: Date()) }
         guard let id else { return }
         notifications.clear(conversationID: id)
         Task { await bridge.openConversation(id) }
@@ -299,7 +317,11 @@ final class MessagesStore {
         }
         lastSeen = Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         conversations = new
-        NSApp.dockTile.badgeLabel = unreadCount > 0 ? String(unreadCount) : nil
+        let badge = unreadCount > 0 ? String(unreadCount) : nil
+        if NSApp.dockTile.badgeLabel != badge {
+            NSApp.dockTile.badgeLabel = badge
+            Log.info("Dock badge: \(badge ?? "none") (\(unreadCount) unread)", category: "store")
+        }
     }
 
     private func shouldNotify(_ conversation: Conversation, previous: Conversation?) -> Bool {
@@ -313,12 +335,27 @@ final class MessagesStore {
         guard isNew else { return false }
         // Don't alert for the conversation the user is looking at.
         let onScreen = isAppActive && !showsWeb && selectedID == conversation.id
+        Log.info(
+            "New message in \(conversation.id) (unread: \(conversation.unread), app active: \(isAppActive), on screen: \(onScreen)) → \(onScreen ? "no alert" : "alert")",
+            category: "store"
+        )
         return !onScreen
     }
 
     private func apply(thread new: ThreadSnapshot) {
         thread = new
         guard let id = new.conversationId else { return }
+        if let started = openStartedAt, started.id == id, !new.messages.isEmpty {
+            let ms = Int(Date().timeIntervalSince(started.at) * 1000)
+            Log.info("Conversation \(id) showed \(new.messages.count) messages \(ms) ms after opening", category: "store")
+            openStartedAt = nil
+        }
+        if !new.messages.isEmpty {
+            threadCache[id] = new.messages
+            if threadCache.count > 40, let evict = threadCache.keys.first(where: { $0 != id && $0 != selectedID }) {
+                threadCache[evict] = nil
+            }
+        }
         if selectedID == nil || showWebInterface { selectedID = id }
         // Drop optimistic bubbles that Google Messages now shows.
         if var pending = pendingSends[id], !pending.isEmpty {

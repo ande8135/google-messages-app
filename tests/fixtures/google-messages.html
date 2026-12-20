@@ -12,7 +12,10 @@
     const convs = {
       '101': { name: 'Ada Lovelace', unread: true, msgs: [
         { id: 'm1', out: false, text: 'Hi there' },
-        { id: 'm2', out: true, text: 'Hello Ada', status: 'Read', reactions: '❤️ 2 👍' },
+        { id: 'm2', out: true, text: 'Hello Ada', status: 'Read', reactions: [
+          ['❤️', 2, 'Lynn Chaffey, Mom reacted with ❤️'],
+          ['👍', 1, 'You reacted with 👍'],
+        ] },
         { id: 'm3', out: false, text: 'Lunch tomorrow?' },
       ]},
       '202': { name: 'Grace Hopper', unread: false, msgs: [{ id: 'g1', out: true, text: 'See you soon' }] },
@@ -30,11 +33,11 @@
     function renderList() {
       document.getElementById('list').innerHTML = Object.entries(convs).map(([id, c]) => `
         <mws-conversation-list-item>
-          <a class="list-item ${c.unread ? 'unread' : ''}" href="/web/conversations/${id}">
+          <a class="list-item ${c.unread && !window.__fixtureUnreadByWeight ? 'unread' : ''}" href="/web/conversations/${id}">
             ${c.group ? '<mws-conversation-avatar><mws-group-avatar></mws-group-avatar></mws-conversation-avatar>' : `<mws-avatar><img src="https://lh3.googleusercontent.com/${id}.png"></mws-avatar>`}
             <h2 class="name">${c.name}</h2>
-            <mws-conversation-snippet>${lastText(c).out ? 'You: ' : ''}${lastText(c).text}</mws-conversation-snippet>
-            <mws-relative-timestamp>2:45 PM</mws-relative-timestamp>
+            <mws-conversation-snippet style="font-weight:${c.unread ? 700 : 400}">${lastText(c).out ? 'You: ' : ''}${lastText(c).text}</mws-conversation-snippet>
+            <mws-relative-timestamp>${id === '202' ? '<span>Friday</span><span class="sr" style="position:absolute;clip:rect(0 0 0 0)">Fri</span>' : '2:45 PM'}</mws-relative-timestamp>
           </a>
         </mws-conversation-list-item>`).join('');
     }
@@ -54,7 +57,7 @@
               <mws-text-message-part ${x.aria ? `aria-label="${x.aria}"` : ''}><div class="text-msg-content">${x.text}</div></mws-text-message-part>
               ${x.img ? `<mws-image-message-part><img src="${x.img}"></mws-image-message-part>` : ''}
               ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}
-              ${x.reactions ? `<mw-message-reactions-display><button aria-label="Reactions">${x.reactions.split(' ').map((t) => `<span>${t}</span>`).join('')}</button></mw-message-reactions-display>` : ''}
+              ${x.reactions ? `<mw-message-reactions-display>${x.reactions.map(([e, n, label]) => `<button aria-label="${label}">${e}${n > 1 ? `<span>${n}</span>` : ''}</button>`).join('')}</mw-message-reactions-display>` : ''}
             </mws-message-wrapper>`).join('')}
           <div style="height:400px"></div>
         </div>

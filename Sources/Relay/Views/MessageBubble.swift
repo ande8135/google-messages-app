@@ -182,10 +182,12 @@ extension Message {
     }
 }
 
-/// iMessage-style tapback bubble on a message's top corner.
+/// iMessage-style tapback bubble on a message's top corner. Hover for who
+/// reacted; click for the full list.
 struct ReactionBadge: View {
     let reactions: [Reaction]
     let outgoing: Bool
+    @State private var showsDetails = false
 
     var body: some View {
         HStack(spacing: 3) {
@@ -204,7 +206,35 @@ struct ReactionBadge: View {
         .padding(.vertical, 4)
         .background(Capsule().fill(Theme.incomingBubble))
         .overlay(Capsule().strokeBorder(Color(nsColor: .textBackgroundColor), lineWidth: 2))
+        .contentShape(Capsule())
+        .onTapGesture { showsDetails.toggle() }
+        .help(summary)
+        .popover(isPresented: $showsDetails, arrowEdge: .top) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(reactions, id: \.emoji) { reaction in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(reaction.emoji).font(.system(size: 18))
+                        Text(names(for: reaction))
+                            .font(.system(size: 12))
+                            .foregroundStyle(reaction.from?.isEmpty == false ? .primary : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 180, maxWidth: 300, alignment: .leading)
+        }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Reactions: " + reactions.map { "\($0.emoji) \($0.count)" }.joined(separator: ", "))
+        .accessibilityLabel("Reactions: " + summary)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private func names(for reaction: Reaction) -> String {
+        if let from = reaction.from, !from.isEmpty { return from.joined(separator: ", ") }
+        return reaction.count == 1 ? "1 person" : "\(reaction.count) people"
+    }
+
+    private var summary: String {
+        reactions.map { "\($0.emoji) \(names(for: $0))" }.joined(separator: " · ")
     }
 }

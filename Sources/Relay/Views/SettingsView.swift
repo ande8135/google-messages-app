@@ -12,6 +12,7 @@ struct SettingsView: View {
 
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var confirmSignOut = false
+    @State private var notificationStatus = "Checking…"
 
     var body: some View {
         Form {
@@ -21,6 +22,15 @@ struct SettingsView: View {
                     .disabled(!notificationsEnabled)
                 Toggle("Play sound", isOn: $playSound)
                     .disabled(!notificationsEnabled)
+                LabeledContent("macOS permission", value: notificationStatus)
+                HStack {
+                    Button("Send Test Notification") {
+                        store.notifications.sendTest()
+                        Task { await refreshNotificationStatus() }
+                    }
+                    Spacer()
+                    Button("Open Notification Settings…") { NotificationService.openSystemSettings() }
+                }
             }
 
             Section("General") {
@@ -47,6 +57,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .task { await refreshNotificationStatus() }
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
         .confirmationDialog("Unpair this Mac from Google Messages?", isPresented: $confirmSignOut) {
@@ -54,6 +65,10 @@ struct SettingsView: View {
         } message: {
             Text("This deletes Relay’s Google Messages session. You’ll need to scan a QR code or sign in again.")
         }
+    }
+
+    private func refreshNotificationStatus() async {
+        notificationStatus = await store.notifications.authorizationSummary()
     }
 
     private var statusText: String {

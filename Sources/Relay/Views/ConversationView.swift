@@ -75,6 +75,11 @@ struct MessageListView: View {
     let typing: Bool
     let isGroup: Bool
     @Environment(MessagesStore.self) private var store
+    /// Loading older messages is only armed once the thread has settled at the bottom;
+    /// otherwise the top sentinel fires on open and the view lands mid-thread.
+    @State private var isSettled = false
+    /// The message that was first before loading older ones, to keep the user's place.
+    @State private var anchorBeforeOlder: String?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -82,7 +87,11 @@ struct MessageListView: View {
                 LazyVStack(spacing: 0) {
                     Color.clear
                         .frame(height: 1)
-                        .onAppear { store.loadOlderMessages() }
+                        .onAppear {
+                            guard isSettled, anchorBeforeOlder == nil else { return }
+                            anchorBeforeOlder = messages.first?.id
+                            store.loadOlderMessages()
+                        }
 
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         row(message, previous: index > 0 ? messages[index - 1] : nil,
@@ -105,9 +114,33 @@ struct MessageListView: View {
             }
             .defaultScrollAnchor(.bottom)
             .onChange(of: messages.last?.id) { _, _ in
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                if isSettled {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                } else {
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
             }
-            .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            .onChange(of: messages.first?.id) { _, _ in
+                // Older messages were prepended: stay on what the user was reading.
+                guard let anchor = anchorBeforeOlder else { return }
+                proxy.scrollTo(anchor, anchor: .top)
+                anchorBeforeOlder = nil
+            }
+            .task {
+                // Lazy stacks size rows as they appear, so one scroll on appear can stop
+                // short. Pin to the bottom a few times while the thread renders.
+                for delay in [0, 50, 150, 350] {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
+                isSettled = true
+            }
+            .task(id: anchorBeforeOlder) {
+                // Nothing older arrived (start of the conversation): re-arm.
+                guard anchorBeforeOlder != nil else { return }
+                try? await Task.sleep(for: .seconds(3))
+                anchorBeforeOlder = nil
+            }
         }
     }
 

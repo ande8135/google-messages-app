@@ -22,6 +22,9 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        // A legacy (always-shown) scroller widens the list past the sidebar's toolbar
+        // area so their colors don't line up; trackpad and wheel scrolling still work.
+        .scrollIndicators(.never)
         .overlay {
             if store.conversations.isEmpty {
                 VStack(spacing: 10) {
