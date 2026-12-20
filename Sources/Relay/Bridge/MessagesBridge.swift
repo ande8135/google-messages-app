@@ -349,6 +349,16 @@ final class MessagesBridge: NSObject {
         Log.info("delete: conversation deleted", category: "bridge")
     }
 
+    /// How many attachments Google's box holds, if it is showing `conversationID` right now.
+    func attachmentCount(in conversationID: String) async -> Int? {
+        await exclusive {
+            guard let state = try? await call("sendState", "sendState()", logFailures: false) as? [String: Any],
+                  (state["conversationId"] as? String) == conversationID,
+                  let count = (state["attachments"] as? NSNumber)?.intValue else { return nil }
+            return count
+        }
+    }
+
     /// Removes every pending attachment from Google's box in `conversationID`.
     /// (Google's previews can't be matched to Relay's list reliably, so never one by position.)
     /// Returns false if Google offered no way to.

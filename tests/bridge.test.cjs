@@ -722,13 +722,6 @@ test('older messages loading at the top are not mistaken for a send', async () =
   await page.close();
 });
 
-test('a number never opens a conversation with someone else', async () => {
-  await load(undefined, () => { window.__fixtureOpensOther = true; });
-  const err = await page.evaluate(() => window.__relay.startConversation('+1 555 0100').then(() => null, (e) => e.message));
-  assert.match(err, /different conversation/);
-  await page.close();
-});
-
 test('a delete is not reported when the row comes back', async () => {
   await load(undefined, () => { window.__fixtureDeleteFlicker = true; });
   await settle();
@@ -759,5 +752,40 @@ test('no conversation list is reported while the page is not ready', async () =>
   const after = events.filter((e) => e.type === 'conversations');
   assert.equal(after.length, before);
   assert.equal(latest('conversations').length, 3);
+  await page.close();
+});
+
+// ---------- Third review ----------
+
+test('a number saved as a contact works when Google only offers its "Send to" row', async () => {
+  await load(undefined, () => { window.__fixtureNumberShowsContact = true; window.__fixtureOnlySendToRow = true; });
+  const id = await page.evaluate(() => window.__relay.startConversation('+1 555 010 0002'));
+  await settle();
+  assert.equal(latest('conversations').find((c) => c.id === id).name, 'Chris Evans');
+  await page.close();
+});
+
+test('with contact rows listed, a different name in the header is still refused', async () => {
+  await load(undefined, () => { window.__fixtureOpensOther = true; });
+  const err = await page.evaluate(() => window.__relay.startConversation('+1 555 010 0002').then(() => null, (e) => e.message));
+  assert.match(err, /different conversation/);
+  await page.close();
+});
+
+test('a status change on your last message (no message ids) is not a send', async () => {
+  await load(undefined, () => { window.__fixtureRequiresTrusted = true; });
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  await page.evaluate(() => document.querySelectorAll('mws-message-wrapper').forEach((w) => w.removeAttribute('msg-id')));
+  const before = await page.evaluate(() => window.__relay.sendState());
+  await page.evaluate(() => {
+    const status = document.querySelector('mws-message-wrapper[is-outgoing="true"] mws-message-status');
+    if (status) status.textContent = '2:41 PM · Delivered';
+    const last = [...document.querySelectorAll('mws-message-wrapper')].at(-1);
+    const s = document.createElement('mws-message-status');
+    s.textContent = 'Read';
+    last.appendChild(s);
+  });
+  const after = await page.evaluate(() => window.__relay.sendState());
+  assert.equal(after.tail, before.tail);
   await page.close();
 });

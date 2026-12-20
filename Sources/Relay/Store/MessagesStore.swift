@@ -86,7 +86,10 @@ final class MessagesStore {
             Task {
                 guard let self else { return }
                 // Opening another conversation would drop files waiting in this one's box.
-                guard !self.hasAttachmentsWaiting(besides: id) else { return }
+                guard !self.hasAttachmentsWaiting(besides: id) else {
+                    Log.info("Skipped Mark as Read: files are waiting to send in another conversation", category: "store")
+                    return
+                }
                 await self.bridge.openConversation(id)
                 // Let Google record the read, then go back to what you're looking at (or leave).
                 self.restoreView(after: .seconds(2))
@@ -332,8 +335,27 @@ final class MessagesStore {
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
             let ok = await bridge.openConversation(id)
+            if ok { await syncAttachments(with: id) }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             recordTiming("\(shortID(id)): Google switched conversation in \(ms) ms\(ok ? "" : " (failed)")")
+        }
+    }
+
+    /// Google's page has one message box, so files can only wait in the conversation it is
+    /// showing. After switching, forget files listed for any other conversation (Google dropped
+    /// them), and make this conversation's list match what is really in Google's box.
+    private func syncAttachments(with id: String) async {
+        guard let actual = await bridge.attachmentCount(in: id) else { return }
+        for other in pendingAttachments.keys where other != id { pendingAttachments[other] = nil }
+        pendingAttachmentURLs = pendingAttachmentURLs.filter { $0.key == id }
+        let known = pendingAttachments[id]?.count ?? 0
+        if actual == 0 {
+            pendingAttachments[id] = nil
+            pendingAttachmentURLs[id] = nil
+        } else if actual != known {
+            // Files Google kept that Relay no longer has a record of.
+            pendingAttachments[id] = (1...actual).map { "Attachment \($0)" }
+            pendingAttachmentURLs[id] = nil
         }
     }
 
@@ -449,6 +471,9 @@ final class MessagesStore {
     func startConversation(with recipient: String) async -> Bool {
         do {
             let id = try await bridge.startConversation(with: recipient)
+            // Google opened another conversation: files waiting elsewhere were dropped.
+            for other in pendingAttachments.keys where other != id { pendingAttachments[other] = nil }
+            pendingAttachmentURLs = [:]
             showWebInterface = false
             selectedID = id
             pendingOpen = nil
@@ -649,6 +674,11 @@ final class MessagesStore {
         guard let names = pendingAttachments[id], names.indices.contains(index) else { return }
         let urls = pendingAttachmentURLs[id] ?? []
         let removedName = names[index]
+        // Files Relay no longer has locations for can't be put back after emptying the box.
+        if urls.count != names.count, names.count > 1 {
+            showError("Relay can’t remove just one of these files any more. Use View ▸ Show Google Messages Web to remove it, or remove all and attach again.")
+            return
+        }
         guard await bridge.removeAttachments(in: id) else {
             showError("Couldn’t remove \(removedName) from Google Messages. Use View ▸ Show Google Messages Web to remove it there.")
             return

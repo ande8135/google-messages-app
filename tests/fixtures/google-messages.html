@@ -246,7 +246,7 @@
           const sug = document.getElementById('sug');
           sug.innerHTML =
             (isNumber ? `<mw-contact-selector-button><button>Send to ${value}</button></mw-contact-selector-button>` : '') +
-            found.map((c, i) => `<mw-contact-list-item data-i="${i}"><button><div>${c.name}</div><div>${c.number}</div></button></mw-contact-list-item>`).join('');
+            (window.__fixtureOnlySendToRow ? [] : found).map((c, i) => `<mw-contact-list-item data-i="${i}"><button><div>${c.name}</div><div>${c.number}</div></button></mw-contact-list-item>`).join('');
           sug.querySelector('mw-contact-selector-button button')?.addEventListener('click', () => {
             const known = contacts.find((c) => c.number.replace(/\D/g, '').endsWith(digits));
             openNew(window.__fixtureOpensOther ? 'Someone Else' : known && window.__fixtureNumberShowsContact ? known.name : value);

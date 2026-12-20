@@ -201,9 +201,9 @@ struct MessageListView: View {
                     scrollToEnd(proxy, animated: false)
                 }
                 if Self.hasScrollGeometry {
-                    // Scrolled to the very end: what the scroll view reads here is "0".
-                    try? await Task.sleep(for: .milliseconds(200))
-                    restingDistance = rawDistance
+                    // Scrolled to the very end: what the scroll view reads here is "0". Wait
+                    // until row heights have stopped changing before taking the reading.
+                    await calibrateAtEnd(proxy)
                 }
                 isNearBottom = true
                 isSettled = true
@@ -215,6 +215,25 @@ struct MessageListView: View {
                 anchorBeforeOlder = nil
             }
         }
+    }
+
+    /// Re-pins to the end until the scroll reading holds still, then records it as "at the
+    /// bottom". (Lazy rows change height as they are built, so an early reading can be off.)
+    private func calibrateAtEnd(_ proxy: ScrollViewProxy) async {
+        var last = rawDistance
+        var steady = 0
+        for _ in 0..<30 {
+            try? await Task.sleep(for: .milliseconds(80))
+            if abs(rawDistance - last) < 0.5 {
+                steady += 1
+                if steady >= 4 { break }
+            } else {
+                steady = 0
+                last = rawDistance
+                scrollToEnd(proxy, animated: false)
+            }
+        }
+        restingDistance = rawDistance
     }
 
     /// Scrolls to the very end of the thread (the scrollbar fully down).

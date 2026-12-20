@@ -1390,7 +1390,7 @@
     const last = all[all.length - 1];
     if (!last) return { key: '', outgoing: false };
     const id = last.getAttribute('msg-id') || last.getAttribute('data-e2e-message-id') || '';
-    return { key: id || `t:${textOf(last).slice(0, 40)}`, outgoing: isOutgoing(last) };
+    return { key: id || `t:${qa(last, SEL.messageText).map(textOf).join(' ').slice(0, 60)}|${all.length}`, outgoing: isOutgoing(last) };
   }
   const tailKey = () => tailInfo().key;
   const newOutgoingSince = (before) => {
@@ -1738,7 +1738,21 @@
     // A big file can take a while to show up. Once files have been handed to the page, give
     // them time to appear before trying another way, or the same files would be added twice.
     let fed = false;
-    const arrivedLate = async () => (fed ? !!(await waitFor(() => attachmentSignature() !== before, 8000)) : false);
+    let firstFed = 0;
+    let lastFed = 0;
+    // Wait for a slow file only until 5 s after the last attempt (and 10 s after the first):
+    // this holds the lock every other action needs, so it must stay short.
+    const arrivedLate = async () => {
+      if (!fed) return false;
+      const until = Math.min(lastFed + 5000, firstFed + 10000);
+      const wait = until - Date.now();
+      return wait > 0 ? !!(await waitFor(() => attachmentSignature() !== before, wait)) : attachmentSignature() !== before;
+    };
+    const markFed = () => {
+      fed = true;
+      lastFed = Date.now();
+      if (!firstFed) firstFed = lastFed;
+    };
     const feedInput = (input) => {
       input.files = makeDataTransfer(files).files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1749,14 +1763,14 @@
     const existing = q(document, SEL.fileInput);
     if (existing) {
       feedInput(existing);
-      fed = true;
+      markFed();
       if (await changed()) return attached('existing file input');
     }
 
     // 2. Paste into the message box (Google Messages accepts pasted images).
     if (await arrivedLate()) return attached('existing file input (slowly)');
     try {
-      fed = true;
+      markFed();
       box.dispatchEvent(
         new ClipboardEvent('paste', { clipboardData: makeDataTransfer(files), bubbles: true, cancelable: true })
       );
@@ -1768,7 +1782,7 @@
     // 3. Drop onto the composer.
     if (await arrivedLate()) return attached('paste (slowly)');
     try {
-      fed = true;
+      markFed();
       const target = q(document, SEL.composeRoot) || box;
       const dt = makeDataTransfer(files);
       for (const type of ['dragenter', 'dragover', 'drop']) {
@@ -1788,7 +1802,7 @@
       const input = await captureFileInput(() => attachButton.click());
       if (input) {
         feedInput(input);
-        fed = true;
+        markFed();
         if (await changed()) return attached('attach button');
       }
     }
@@ -1858,6 +1872,13 @@
     const target = choice.matches('button, [role="button"], a') ? choice : choice.querySelector('button, [role="button"], a') || choice;
     // Read the names on the matching rows now: they go away when Google opens the conversation.
     const known = matching.flatMap(suggestionLines);
+    // When Google offered only a bare "Send to <number>" row, we clicked a row that carries
+    // exactly this number, so a contact name in the header is Google's own name for it. (If
+    // Google also listed contacts, the header must be one of those names.)
+    const clickedNumberRow =
+      isNumber &&
+      suggestionMatches(choice, recipient) &&
+      matching.every((el) => suggestionLines(el).every((l) => /^(send to\s+)?[\d\s()+\-.]+$/.test(l)));
     target.click();
 
     const id = await waitFor(currentConversationId, 10000);
@@ -1874,7 +1895,7 @@
     const confirmed = isNumber
       ? headerIsNumber
         ? samePhoneNumber(header, recipient)
-        : known.includes(header)
+        : known.includes(header) || clickedNumberRow
       : header === normName(recipient);
     if (!confirmed) {
       log('error', 'startConversation: the conversation Google opened does not match the recipient');
