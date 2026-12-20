@@ -10,7 +10,6 @@ struct SettingsView: View {
     @AppStorage(Prefs.showMenuBarExtra) private var showMenuBarExtra = true
     @AppStorage(Prefs.webTheme) private var webTheme = true
     @AppStorage(Prefs.keepLocalCopy) private var keepLocalCopy = true
-    @AppStorage(Prefs.showLinkPreviews) private var showLinkPreviews = false
 
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var confirmSignOut = false
@@ -50,8 +49,6 @@ struct SettingsView: View {
                         if !enabled { store.clearLocalCopy() }
                     }
                     .help("Shows conversations instantly while Google Messages loads them from your phone. Stored only on this Mac.")
-                Toggle("Show link previews", isOn: $showLinkPreviews)
-                    .help("Fetches each linked page’s title and picture from the site itself. That tells the site your IP address and that the message was read, so it is off by default. Links always show their address either way.")
                 Toggle("Mac styling for Google Messages Web", isOn: $webTheme)
                     .onChange(of: webTheme) { _, enabled in store.bridge.setWebTheme(enabled: enabled) }
             }

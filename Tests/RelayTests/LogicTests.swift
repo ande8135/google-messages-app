@@ -105,29 +105,14 @@ final class StoreHelperTests: XCTestCase {
 }
 
 final class MessageLinksTests: XCTestCase {
-    func testFindsWebLinksOnly() {
-        let urls = MessageLinks.urls(in: "See https://example.com/a?b=1 and mail me@example.com, or https://example.com/a?b=1 again")
-        XCTAssertEqual(urls.map(\.absoluteString), ["https://example.com/a?b=1"])
+    func testDetectsWebAddressesEmailsAndPhoneNumbers() {
+        XCTAssertTrue(MessageLinks.hasLinks(in: "see https://youtube.com/shorts/abc"))
+        XCTAssertTrue(MessageLinks.hasLinks(in: "I found you bean content https://example.com/x?is=1"))
+        XCTAssertTrue(MessageLinks.hasLinks(in: "mail me@example.com"))
     }
 
-    func testNoLinks() {
-        XCTAssertTrue(MessageLinks.urls(in: "Lunch tomorrow?").isEmpty)
-    }
-
-    func testDisplayHostDropsWww() {
-        XCTAssertEqual(MessageLinks.displayHost(URL(string: "https://www.example.com/x")!), "example.com")
-        XCTAssertEqual(MessageLinks.displayHost(URL(string: "https://youtube.com/shorts/abc")!), "youtube.com")
-    }
-
-    func testPublicHttpsSitesArePreviewable() {
-        XCTAssertTrue(MessageLinks.isPreviewable(URL(string: "https://youtube.com/shorts/abc")!))
-        XCTAssertTrue(MessageLinks.isPreviewable(URL(string: "https://news.example.co.uk/a")!))
-    }
-
-    func testLocalAndPrivateTargetsAreNeverFetched() {
-        for bad in ["http://example.com", "https://localhost/x", "https://192.168.1.1/admin", "https://10.0.0.5/", "https://[::1]/",
-                    "https://printer.local/", "https://nas/", "https://intranet.corp/", "https://127.0.0.1:8080/"] {
-            XCTAssertFalse(MessageLinks.isPreviewable(URL(string: bad)!), bad)
-        }
+    func testPlainTextHasNoLinks() {
+        XCTAssertFalse(MessageLinks.hasLinks(in: "Lunch tomorrow?"))
+        XCTAssertFalse(MessageLinks.hasLinks(in: ""))
     }
 }

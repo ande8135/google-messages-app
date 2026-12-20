@@ -87,10 +87,7 @@ struct MessageBubble: View {
                     }
                 } else {
                     HStack(alignment: .lastTextBaseline, spacing: 6) {
-                        Text(Self.linkified(message.text))
-                            .font(Theme.messageFont)
-                            .tint(message.outgoing ? .white : .accentColor)
-                            .textSelection(.enabled)
+                        messageText
                         if let timeLabel {
                             MessageTime(text: timeLabel, tooltip: timeTooltip)
                                 .opacity(0.6)
@@ -101,9 +98,6 @@ struct MessageBubble: View {
                     .padding(.vertical, 7)
                     .background(bubbleBackground)
                     .opacity(message.isPending ? 0.7 : 1)
-                }
-                if let link = firstLink {
-                    LinkCard(url: link)
                 }
             }
         }
@@ -129,8 +123,24 @@ struct MessageBubble: View {
         }
     }
 
-    private var firstLink: URL? {
-        message.text.isEmpty || message.isEmojiOnly ? nil : MessageLinks.urls(in: message.text).first
+    /// Plain text, or (with links in it) a native text view so links get the pointing-hand cursor.
+    @ViewBuilder
+    private var messageText: some View {
+        if MessageLinks.hasLinks(in: message.text) {
+            LinkedText(
+                text: message.text,
+                font: Theme.messageNSFont,
+                textColor: message.outgoing ? .white : .labelColor,
+                linkColor: message.outgoing ? .white : .linkColor
+            )
+            // Sit on the last line's baseline like Text does, so the time lines up.
+            .alignmentGuide(.lastTextBaseline) { $0[.bottom] + Theme.messageNSFont.descender }
+        } else {
+            Text(Self.linkified(message.text))
+                .font(Theme.messageFont)
+                .tint(message.outgoing ? .white : .accentColor)
+                .textSelection(.enabled)
+        }
     }
 
     /// "7:13 PM", or "Sending…" for a message still on its way.
