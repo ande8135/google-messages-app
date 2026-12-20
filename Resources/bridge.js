@@ -1014,12 +1014,14 @@
 
   /** The open reaction menu: Google's overlay panels only (never the conversation or message lists). */
   function reactionMenuRoots() {
-    const roots = [...document.querySelectorAll('mw-message-reactions-menu, .cdk-overlay-pane, .mat-mdc-menu-panel')];
-    return roots.filter(
+    // Google's own reactions menu may sit inside the message itself; generic panels never do.
+    const own = [...document.querySelectorAll('mw-message-reactions-menu')];
+    const panels = [...document.querySelectorAll('.cdk-overlay-pane, .mat-mdc-menu-panel')].filter(
       (n) =>
         !n.closest('mws-message-wrapper, mws-conversations-list, mws-messages-list, mws-message-compose') &&
         !n.querySelector('mws-conversation-list-item, mws-message-wrapper')
     );
+    return [...new Set([...own, ...panels])];
   }
 
   /** Everything that could name an option: labels, picture sources, emoji data. */
@@ -1133,12 +1135,31 @@
       );
       return { opener: null, point: c };
     }
+    reactCurrent = messageId;
+    log('info', `react: pressing ${describeNode(found.opener)}; its buttons: ${found.buttons.map((b) => b.getAttribute('aria-label') || b.localName).join(' | ')}`);
     pressButton(found.opener);
     const menuOpen = !!(await waitFor(() => reactionMenuOptions().length > 0, 1000));
     return { opener: center(found.opener), menuOpen };
   }
 
-  const reactMenuReady = () => waitFor(() => reactionMenuOptions().length > 0, 2000).then(Boolean);
+  let reactCurrent = null;
+  const describeNode = (n) =>
+    n ? `${n.localName}[${[...n.attributes].filter((a) => a.name !== 'style').map((a) => `${a.name}=${a.value.slice(0, 50)}`).join(',')}]` : 'none';
+
+  async function reactMenuReady() {
+    const ready = !!(await waitFor(() => reactionMenuOptions().length > 0, 2000));
+    if (!ready) {
+      const wrapper = reactCurrent && document.querySelector(reactSel(reactCurrent));
+      const overlay = document.querySelector('.cdk-overlay-container');
+      log(
+        'error',
+        `react: the menu did not open. reactions-menu elements: ${document.querySelectorAll('mw-message-reactions-menu').length}; ` +
+          `overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 800) : 'none'}; ` +
+          `actions now: ${wrapper && wrapper.querySelector('mws-message-actions') ? outline(wrapper.querySelector('mws-message-actions'), 0, 6).join(' / ').slice(0, 1500) : 'gone'}`
+      );
+    }
+    return ready;
+  }
 
   /** Picks the emoji in Google's menu: scripted first, else returns where to click. */
   async function reactPick(messageId, emoji, scripted = true) {
