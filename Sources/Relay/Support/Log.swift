@@ -71,6 +71,13 @@ enum Log {
     }
 
     @MainActor
+    /// The last `count` lines of the log, for pasting into a bug report.
+    static func recentLines(_ count: Int = 80) -> String {
+        queue.sync {} // let pending writes land first
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return "No log file yet." }
+        return text.split(separator: "\n", omittingEmptySubsequences: true).suffix(count).joined(separator: "\n")
+    }
+
     static func openLogFile() {
         queue.sync {}
         NSWorkspace.shared.open(fileURL)

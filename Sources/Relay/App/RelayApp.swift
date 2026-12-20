@@ -82,6 +82,10 @@ struct RelayCommands: Commands {
         CommandGroup(after: .help) {
             Button("Show Log File") { Log.openLogFile() }
             Button("Reveal Log File in Finder") { Log.revealInFinder() }
+            Button("Copy Recent Log") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(Log.recentLines(), forType: .string)
+            }
             Button("Copy Diagnostics") {
                 Task {
                     var report = await store.bridge.diagnostics()
