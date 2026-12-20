@@ -103,14 +103,41 @@ enum RecipientMatch {
 
     private static func digits(_ text: String) -> String { text.filter(\.isNumber) }
 
-    /// Phone numbers match on their last ten digits (so "+1 (251) 299-9320" finds "251-299-9320");
-    /// names match exactly, ignoring case.
+    /// The same phone number: identical digits, or one is the other with a 1–3 digit
+    /// country code in front ("+1 (251) 299-9320" is "251-299-9320", but "+44 20 …" never
+    /// matches a different national number that merely ends the same way).
+    static func samePhoneNumber(_ a: String, _ b: String) -> Bool {
+        let x = digits(a), y = digits(b)
+        guard !x.isEmpty, !y.isEmpty else { return false }
+        if x == y { return true }
+        let (short, long) = x.count < y.count ? (x, y) : (y, x)
+        return short.count >= 10 && long.count - short.count <= 3 && long.hasSuffix(short)
+    }
+
+    /// Phone numbers match as the same number (see `samePhoneNumber`); names match
+    /// exactly, ignoring case.
     static func matches(_ recipient: String, conversationName: String) -> Bool {
         let recipient = recipient.trimmingCharacters(in: .whitespaces)
         if isPhoneLike(recipient), isPhoneLike(conversationName) {
-            let a = digits(recipient), b = digits(conversationName)
-            return a.count >= 7 && b.count >= 7 && a.suffix(10) == b.suffix(10)
+            return samePhoneNumber(recipient, conversationName)
         }
         return recipient.caseInsensitiveCompare(conversationName.trimmingCharacters(in: .whitespaces)) == .orderedSame
+    }
+
+    enum Result: Equatable {
+        case none
+        case one(String)
+        /// Several different conversations match: never guess which one is meant.
+        case several
+    }
+
+    /// The single conversation `recipient` names, if exactly one does.
+    static func match(_ recipient: String, among conversations: [(id: String, name: String)]) -> Result {
+        let ids = Set(conversations.filter { matches(recipient, conversationName: $0.name) }.map(\.id))
+        switch ids.count {
+        case 0: return .none
+        case 1: return .one(ids.first!)
+        default: return .several
+        }
     }
 }

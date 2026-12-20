@@ -21,7 +21,16 @@ final class MessagesStore {
     var drafts: [String: String] = [:] {
         didSet { scheduleSave() }
     }
-    var pendingAttachments: [String: [String]] = [:]
+    /// Names of the files Relay put in Google's box, per conversation (shown in the composer).
+    var pendingAttachments: [String: [String]] = [:] {
+        didSet {
+            for id in pendingAttachmentURLs.keys where pendingAttachments[id] == nil { pendingAttachmentURLs[id] = nil }
+        }
+    }
+    /// The same files' locations, so one can be removed by removing all and attaching the rest again.
+    @ObservationIgnored private var pendingAttachmentURLs: [String: [URL]] = [:]
+    /// Conversations with a send in progress (a second Return mustn't start another).
+    private(set) var sendingTo: Set<String> = []
     var errorMessage: String?
     /// The in-app photo viewer, when open.
     var imageViewer: ImageViewerState?
@@ -70,7 +79,7 @@ final class MessagesStore {
 
         notifications.onOpen = { [weak self] id in self?.reveal(conversationID: id) }
         notifications.onReply = { [weak self] id, text in
-            Task { await self?.send(text, to: id) }
+            Task { await self?.reply(text, to: id) }
         }
         notifications.onMarkRead = { [weak self] id in
             Task {
@@ -323,21 +332,41 @@ final class MessagesStore {
     // MARK: - Sending
 
     func sendDraft() async {
-        guard let id = selectedID else { return }
+        guard let id = selectedID, !sendingTo.contains(id) else { return }
         let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !(pendingAttachments[id] ?? []).isEmpty else { return }
+        let attachments = pendingAttachments[id]?.count ?? 0
+        guard !text.isEmpty || attachments > 0 else { return }
         drafts[id] = ""
-        let ok = await send(text, to: id)
+        let ok = await send(text, to: id, expectedAttachments: attachments)
         if !ok { drafts[id] = text }
     }
 
+    /// A reply typed into a notification: text only, so files waiting in that
+    /// conversation's box never go out with it. If it can't be sent it is kept as a draft.
+    func reply(_ text: String, to id: String) async {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if !(pendingAttachments[id] ?? []).isEmpty {
+            showError("Your reply wasn’t sent: files are waiting to go in that conversation, and they would have gone with it. It’s saved as a draft there.")
+        } else if await send(text, to: id, expectedAttachments: 0) {
+            return
+        }
+        let existing = drafts[id] ?? ""
+        drafts[id] = existing.isEmpty ? text : existing + "\n" + text
+    }
+
+    /// Sends `text` plus exactly the `expectedAttachments` files Relay put in Google's box
+    /// to conversation `id`. The bridge refuses (and nothing is sent) if anything differs.
     @discardableResult
-    func send(_ text: String, to id: String) async -> Bool {
+    func send(_ text: String, to id: String, expectedAttachments: Int) async -> Bool {
+        guard !sendingTo.contains(id) else { return false }
+        sendingTo.insert(id)
+        defer { sendingTo.remove(id) }
         let pending = Message(id: "pending-\(UUID().uuidString)", kind: .message, text: text, outgoing: true,
                               sender: nil, status: "Sending…", timestamp: nil, images: [], isPending: true)
         if !text.isEmpty { pendingSends[id, default: []].append(pending) }
         do {
-            try await bridge.send(text, to: id)
+            try await bridge.send(text, to: id, expectedAttachments: expectedAttachments)
             pendingAttachments[id] = nil
             parkIfAway() // e.g. replied from a notification while Relay is in the background
             // Fallback cleanup in case the echo is never matched (e.g. text was rewritten).
@@ -346,6 +375,12 @@ final class MessagesStore {
                 self?.pendingSends[id]?.removeAll { $0.id == pending.id }
             }
             return true
+        } catch MessagesBridge.BridgeError.attachmentsChanged(let expected, let found) {
+            pendingSends[id]?.removeAll { $0.id == pending.id }
+            // Google dropped the files Relay attached: stop showing them.
+            if expected > 0 && found == 0 { pendingAttachments[id] = nil }
+            showError(MessagesBridge.BridgeError.attachmentsChanged(expected: expected, found: found).localizedDescription)
+            return false
         } catch {
             pendingSends[id]?.removeAll { $0.id == pending.id }
             showError(error.localizedDescription)
@@ -429,9 +464,17 @@ final class MessagesStore {
     func beginNewMessage(to recipient: String) {
         let recipient = recipient.trimmingCharacters(in: .whitespaces)
         guard !recipient.isEmpty else { return }
-        if let existing = conversations.first(where: { RecipientMatch.matches(recipient, conversationName: $0.name) }) {
-            select(existing.id)
+        switch RecipientMatch.match(recipient, among: conversations.map { (id: $0.id, name: $0.name) }) {
+        case .one(let id):
+            select(id)
             return
+        case .several:
+            // Never guess between two people with the same name.
+            pendingShare = nil
+            showError("More than one conversation is named “\(recipient)”. Choose it in the sidebar, or use the phone number.")
+            return
+        case .none:
+            break
         }
         let share = pendingShare
         pendingShare = nil
@@ -452,8 +495,13 @@ final class MessagesStore {
         defer { isStartingNew = false }
         guard await startConversation(with: draft.recipient), let id = selectedID else { return }
         newMessage = nil
-        if !draft.files.isEmpty { await attach(draft.files, to: id) }
-        if !(await send(text, to: id)), !text.isEmpty { drafts[id] = text }
+        // Files that didn't attach mean the message isn't what you wrote: keep it as a draft instead.
+        if !draft.files.isEmpty, !(await attach(draft.files, to: id)) {
+            if !text.isEmpty { drafts[id] = text }
+            return
+        }
+        let attachments = pendingAttachments[id]?.count ?? 0
+        if !(await send(text, to: id, expectedAttachments: attachments)), !text.isEmpty { drafts[id] = text }
     }
 
     /// Brings Relay forward. With a recipient the conversation is opened (or started)
@@ -510,8 +558,10 @@ final class MessagesStore {
         Task { await attach(urls) }
     }
 
-    func attach(_ urls: [URL], to conversationID: String? = nil) async {
-        guard let id = conversationID ?? selectedID, !urls.isEmpty else { return }
+    /// Puts files into Google's box for the conversation. True if all of them went in.
+    @discardableResult
+    func attach(_ urls: [URL], to conversationID: String? = nil) async -> Bool {
+        guard let id = conversationID ?? selectedID, !urls.isEmpty else { return false }
         // Read from disk off the main thread: these can be large.
         let (files, tooLarge) = await Task.detached(priority: .userInitiated) { () -> ([OutgoingFile], [String]) in
             let maxBytes = 100 * 1024 * 1024
@@ -527,12 +577,16 @@ final class MessagesStore {
             return (files, tooLarge)
         }.value
         for name in tooLarge { showError("\(name) is too large to send (limit 100 MB).") }
-        guard !files.isEmpty else { return }
+        guard !files.isEmpty else { return false }
         do {
             try await bridge.attach(files, to: id)
+            let attachedURLs = urls.filter { url in files.contains { $0.name == url.lastPathComponent } }
             pendingAttachments[id, default: []].append(contentsOf: files.map(\.name))
+            pendingAttachmentURLs[id, default: []].append(contentsOf: attachedURLs)
+            return tooLarge.isEmpty && files.count == urls.count
         } catch {
             showError(error.localizedDescription)
+            return false
         }
     }
 
@@ -548,13 +602,23 @@ final class MessagesStore {
         }
     }
 
-    func removeAttachment(at index: Int) async {
-        guard let id = selectedID, var names = pendingAttachments[id], names.indices.contains(index) else { return }
-        if await bridge.removeAttachment(at: index, in: id) {
-            names.remove(at: index)
-            pendingAttachments[id] = names.isEmpty ? nil : names
-        } else {
-            showError("Couldn’t remove \(names[index]) from Google Messages. Use View ▸ Show Google Messages Web to remove it there.")
+    /// Removes one file: Google's box is emptied and the other files are attached again,
+    /// so the wrong file can never be the one removed.
+    func removeAttachment(at index: Int, in conversationID: String) async {
+        let id = conversationID
+        guard let names = pendingAttachments[id], names.indices.contains(index) else { return }
+        let urls = pendingAttachmentURLs[id] ?? []
+        let removedName = names[index]
+        guard await bridge.removeAttachments(in: id) else {
+            showError("Couldn’t remove \(removedName) from Google Messages. Use View ▸ Show Google Messages Web to remove it there.")
+            return
+        }
+        pendingAttachments[id] = nil
+        var keep = urls
+        if let at = keep.firstIndex(where: { $0.lastPathComponent == removedName }) { keep.remove(at: at) }
+        guard !keep.isEmpty else { return }
+        if !(await attach(keep, to: id)) {
+            showError("Removed \(removedName), but couldn’t put the other files back. Attach them again.")
         }
     }
 

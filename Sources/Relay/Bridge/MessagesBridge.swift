@@ -126,34 +126,77 @@ final class MessagesBridge: NSObject {
         webView.evaluateJavaScript("document.documentElement.classList.toggle('relay-theme', \(enabled))")
     }
 
+    // MARK: One page action at a time
+
+    /// Every action that changes what Google's page shows or does (open, close, send,
+    /// attach, react, delete, start) runs alone, in order. Without this, a conversation
+    /// switch could land between typing a message and pressing Send, and the press
+    /// would reach whichever conversation was open by then.
+    private var actionRunning = false
+    private var actionQueue: [CheckedContinuation<Void, Never>] = []
+
+    private func exclusive<T>(_ body: () async throws -> T) async rethrows -> T {
+        if actionRunning {
+            await withCheckedContinuation { actionQueue.append($0) }
+        } else {
+            actionRunning = true
+        }
+        defer {
+            if actionQueue.isEmpty { actionRunning = false } else { actionQueue.removeFirst().resume() }
+        }
+        return try await body()
+    }
+
     @discardableResult
     func openConversation(_ id: String) async -> Bool {
-        (try? await call("openConversation", "openConversation(id)", ["id": id])) as? Bool ?? false
+        await exclusive {
+            // A newer selection replaced this one while it waited: don't open it at all.
+            guard !Task.isCancelled else { return false }
+            return (try? await call("openConversation", "openConversation(id)", ["id": id])) as? Bool ?? false
+        }
     }
 
     /// Leaves the open conversation so Google doesn't mark new messages read.
     func closeConversation() async {
-        _ = try? await call("closeConversation", "closeConversation()", logFailures: false)
+        await exclusive {
+            _ = try? await call("closeConversation", "closeConversation()", logFailures: false)
+        }
     }
 
-    func send(_ text: String, to conversationID: String) async throws {
-        Log.info("Sending \(text.count) characters to conversation \(conversationID)", category: "bridge")
-        let result = try await call(
-            "sendMessage",
-            "sendMessage(id, body, { trustedFallback: true })",
-            ["id": conversationID, "body": text]
-        )
-        guard let state = result as? [String: Any], (state["needsTrustedInput"] as? Bool) == true else { return }
-        let baseline = SendBaseline(
-            outgoing: (state["outgoingBefore"] as? NSNumber)?.intValue ?? 0,
-            hadText: (state["hadText"] as? Bool) ?? !text.isEmpty,
-            attachments: (state["attachmentsBefore"] as? NSNumber)?.intValue ?? 0
-        )
-        try await sendWithRealInput(baseline)
+    /// Sends exactly `text`, with exactly `expectedAttachments` attachments (the ones
+    /// Relay put in Google's box), to `conversationID`, or nothing at all.
+    func send(_ text: String, to conversationID: String, expectedAttachments: Int) async throws {
+        try await exclusive {
+            Log.info("Sending \(text.count) characters and \(expectedAttachments) attachment(s) to conversation \(conversationID)", category: "bridge")
+            let result = try await call(
+                "sendMessage",
+                "sendMessage(id, body, { trustedFallback: true, expectedAttachments: expected })",
+                ["id": conversationID, "body": text, "expected": expectedAttachments]
+            )
+            guard let state = result as? [String: Any] else { return }
+            if (state["refused"] as? String) == "attachments" {
+                let found = (state["found"] as? NSNumber)?.intValue ?? 0
+                throw BridgeError.attachmentsChanged(expected: expectedAttachments, found: found)
+            }
+            guard (state["needsTrustedInput"] as? Bool) == true else { return }
+            let baseline = SendBaseline(
+                conversationID: conversationID,
+                text: text,
+                expectedAttachments: expectedAttachments,
+                outgoing: (state["outgoingBefore"] as? NSNumber)?.intValue ?? 0,
+                hadText: (state["hadText"] as? Bool) ?? !text.isEmpty,
+                attachments: (state["attachmentsBefore"] as? NSNumber)?.intValue ?? 0
+            )
+            try await sendWithRealInput(baseline)
+        }
     }
 
-    /// What Google's composer held before Send, to tell when it has really sent.
+    /// What Google's composer held before Send, to tell when it has really sent,
+    /// and to check nothing changed before any real click or key press.
     struct SendBaseline {
+        var conversationID: String
+        var text: String
+        var expectedAttachments: Int
         var outgoing: Int
         var hadText: Bool
         var attachments: Int
@@ -163,6 +206,10 @@ final class MessagesBridge: NSObject {
     /// Google builds its react button only for a real mouse hover, so the
     /// pointer is moved over the message with real events.
     func react(with emoji: String, toMessage messageID: String, in conversationID: String) async throws {
+        try await exclusive { try await reactNow(with: emoji, toMessage: messageID, in: conversationID) }
+    }
+
+    private func reactNow(with emoji: String, toMessage messageID: String, in conversationID: String) async throws {
         let window = hostWindow()
         func point(_ value: Any?) -> CGPoint? {
             guard let d = value as? [String: Any],
@@ -183,7 +230,7 @@ final class MessagesBridge: NSObject {
 
         // 2. Open Google's reaction menu.
         var opened = try await call("reactOpen", "reactOpen(messageId)", ["messageId": messageID]) as? [String: Any]
-        if point(opened?["opener"]) == nil, let again = point(opened?["point"]) {
+        if (opened?["found"] as? Bool) != true, let again = point(opened?["point"]) {
             // No button yet: sweep the pointer across the message, like a person would, and look again.
             Log.info("react: no button after hover; sweeping the pointer across the message", category: "bridge")
             for dx in [-40.0, -20, 0, 20, 40, 20, 0] {
@@ -193,10 +240,14 @@ final class MessagesBridge: NSObject {
             try? await Task.sleep(for: .milliseconds(300))
             opened = try await call("reactOpen", "reactOpen(messageId)", ["messageId": messageID]) as? [String: Any]
         }
-        guard let opener = point(opened?["opener"]) else {
+        guard (opened?["found"] as? Bool) == true else {
             throw BridgeError.reaction("Google Messages didn’t show a reaction button for this message. Details are in Help ▸ Show Log File.")
         }
         if (opened?["menuOpen"] as? Bool) != true {
+            // Only a visible, unobstructed button is clicked for real.
+            guard let opener = point(opened?["opener"]) else {
+                throw BridgeError.reaction("Google’s reaction menu didn’t open.")
+            }
             Log.info("react: scripted click did not open the menu; clicking for real", category: "bridge")
             moveMouse(toPagePoint: opener, in: window)
             click(atPagePoint: opener, in: window)
@@ -223,6 +274,10 @@ final class MessagesBridge: NSObject {
     /// Deletes a conversation with Google's own ⋮ menu (its "Move to trash"): hover
     /// for real so the menu button exists, open the menu, choose it and confirm if asked. Real clicks are the fallback for each step.
     func deleteConversation(_ conversationID: String) async throws {
+        try await exclusive { try await deleteNow(conversationID) }
+    }
+
+    private func deleteNow(_ conversationID: String) async throws {
         let window = hostWindow()
         func point(_ value: Any?) -> CGPoint? {
             guard let d = value as? [String: Any],
@@ -239,7 +294,7 @@ final class MessagesBridge: NSObject {
         try? await Task.sleep(for: .milliseconds(350))
 
         var opened = try await call("deleteOpen", "deleteOpen(id)", ["id": conversationID]) as? [String: Any]
-        if point(opened?["opener"]) == nil, let again = point(opened?["point"]) {
+        if (opened?["found"] as? Bool) != true, let again = point(opened?["point"]) {
             for dx in [-30.0, -10, 10, 30, 10] {
                 moveMouse(toPagePoint: CGPoint(x: again.x + dx, y: again.y), in: window)
                 try? await Task.sleep(for: .milliseconds(60))
@@ -247,16 +302,18 @@ final class MessagesBridge: NSObject {
             try? await Task.sleep(for: .milliseconds(300))
             opened = try await call("deleteOpen", "deleteOpen(id)", ["id": conversationID]) as? [String: Any]
         }
-        guard let opener = point(opened?["opener"]) else {
+        guard (opened?["found"] as? Bool) == true else {
             throw BridgeError.action("Google Messages didn’t show a menu for this conversation. Use View ▸ Show Google Messages Web. Details are in Help ▸ Show Log File.")
         }
+        // A point only when the ⋮ button is visible and on top (it's 0×0 until hovered).
+        let opener = point(opened?["opener"])
         if (opened?["menuOpen"] as? Bool) != true {
             func menuIsOpen() async -> Bool {
                 (try? await call("deleteMenuOpen", "deleteMenuOpen()", logFailures: false)) as? Bool ?? false
             }
             // The scripted press may just be slow; a second click would close the menu again.
             try? await Task.sleep(for: .milliseconds(400))
-            if !(await menuIsOpen()) {
+            if !(await menuIsOpen()), let opener {
                 Log.info("delete: scripted click did not open the menu; clicking for real", category: "bridge")
                 moveMouse(toPagePoint: opener, in: window)
                 click(atPagePoint: opener, in: window)
@@ -289,52 +346,82 @@ final class MessagesBridge: NSObject {
         Log.info("delete: conversation deleted", category: "bridge")
     }
 
-    /// Removes the pending attachment at `index` from Google's composer
-    /// (all of them when `index` is nil). Returns false if Google offered no way to.
-    func removeAttachment(at index: Int?, in conversationID: String) async -> Bool {
-        let result = try? await call(
-            "removeAttachment",
-            "removeAttachment(id, index)",
-            ["id": conversationID, "index": index.map { $0 as Any } ?? NSNull()]
-        )
-        return (result as? Bool) ?? false
+    /// Removes every pending attachment from Google's box in `conversationID`.
+    /// (Google's previews can't be matched to Relay's list reliably, so never one by position.)
+    /// Returns false if Google offered no way to.
+    func removeAttachments(in conversationID: String) async -> Bool {
+        await exclusive {
+            let result = try? await call("removeAttachments", "removeAttachments(id)", ["id": conversationID])
+            return (result as? Bool) ?? false
+        }
     }
 
     // MARK: - Real input fallback
 
     /// Google ignores scripted clicks on Send, so click it (then press Return)
     /// with real macOS events delivered straight to the web view. These are
-    /// trusted input as far as the page can tell.
+    /// trusted input as far as the page can tell, so before each one the page must
+    /// confirm the same conversation is on screen with exactly the same message in
+    /// its box; otherwise nothing is pressed.
     private func sendWithRealInput(_ baseline: SendBaseline) async throws {
         let window = hostWindow()
         let previousResponder = window.firstResponder
         defer { window.makeFirstResponder(previousResponder) }
         window.makeFirstResponder(webView)
 
+        func verifiedTarget() async throws -> [String: Any] {
+            let target = try await call(
+                "sendTarget", "sendTarget(id, body, expected)",
+                ["id": baseline.conversationID, "body": baseline.text, "expected": baseline.expectedAttachments]
+            ) as? [String: Any]
+            guard let target, (target["ok"] as? Bool) == true else {
+                let problem = target?["problem"] as? String ?? "unknown"
+                Log.error("sendMessage: real input refused, \(problem) changed", category: "bridge")
+                throw BridgeError.sendStopped(problem)
+            }
+            return target
+        }
+
         // 1. A real click on the visible Send button.
-        let target = try await call("sendTarget", "sendTarget()") as? [String: Any]
-        if let button = target?["button"] as? [String: Any],
+        let target = try await verifiedTarget()
+        if let button = target["button"] as? [String: Any],
            let x = (button["x"] as? NSNumber)?.doubleValue,
            let y = (button["y"] as? NSNumber)?.doubleValue {
             Log.info("Real click on Send at (\(Int(x)), \(Int(y))) in a \(Int(webView.bounds.width))×\(Int(webView.bounds.height)) web view", category: "bridge")
             click(atPagePoint: CGPoint(x: x, y: y), in: window)
-            if await waitUntilSent(baseline) {
+            switch await waitUntilSent(baseline) {
+            case .sent:
                 Log.info("sendMessage: sent via real click", category: "bridge")
                 return
+            case .conversationChanged:
+                throw BridgeError.maybeSent
+            case .notYet:
+                break
             }
         } else {
             Log.info("No visible Send button to click; trying Return", category: "bridge")
         }
 
-        // 2. A real Return key in Google's message box.
-        _ = try? await call("sendTarget", "sendTarget()") // refocus the box, caret at end
-        pressReturn(in: window)
-        if await waitUntilSent(baseline) {
-            Log.info("sendMessage: sent via real Return key", category: "bridge")
-            return
+        // 2. A real Return key in Google's message box, only if the message is still
+        //    sitting there unchanged (if the click sent it after all, the box is empty
+        //    and the check refuses, so it is never sent twice).
+        do {
+            _ = try await verifiedTarget() // also refocuses the box with the caret at the end
+        } catch {
+            let progress = await waitUntilSent(baseline, timeout: .seconds(1))
+            if case .sent = progress { return }
+            throw BridgeError.maybeSent
         }
-        Log.error("sendMessage: real click and Return both failed to send", category: "bridge")
-        throw BridgeError.notSent
+        pressReturn(in: window)
+        switch await waitUntilSent(baseline) {
+        case .sent:
+            Log.info("sendMessage: sent via real Return key", category: "bridge")
+        case .conversationChanged:
+            throw BridgeError.maybeSent
+        case .notYet:
+            Log.error("sendMessage: real click and Return both failed to send", category: "bridge")
+            throw BridgeError.notSent
+        }
     }
 
     /// The web view needs a window to receive events. When Relay's window is
@@ -363,7 +450,16 @@ final class MessagesBridge: NSObject {
         return window
     }
 
+    /// A real click only lands on a point inside the page, never at (0, 0) or off the edge.
+    private func isClickable(_ point: CGPoint) -> Bool {
+        point.x >= 1 && point.y >= 1 && point.x < webView.bounds.width - 1 && point.y < webView.bounds.height - 1
+    }
+
     private func click(atPagePoint point: CGPoint, in window: NSWindow) {
+        guard isClickable(point) else {
+            Log.error("Skipped a real click outside the page at (\(Int(point.x)), \(Int(point.y)))", category: "bridge")
+            return
+        }
         // Page coordinates are CSS pixels from the top-left (pageZoom is 1).
         let local = NSPoint(x: point.x, y: webView.isFlipped ? point.y : webView.bounds.height - point.y)
         let location = webView.convert(local, to: nil)
@@ -384,6 +480,7 @@ final class MessagesBridge: NSObject {
     }
 
     private func moveMouse(toPagePoint point: CGPoint, in window: NSWindow) {
+        guard isClickable(point) else { return }
         let local = NSPoint(x: point.x, y: webView.isFlipped ? point.y : webView.bounds.height - point.y)
         let location = webView.convert(local, to: nil)
         guard let event = NSEvent.mouseEvent(
@@ -418,22 +515,30 @@ final class MessagesBridge: NSObject {
         }
     }
 
-    private func waitUntilSent(_ baseline: SendBaseline, timeout: Duration = .seconds(4)) async -> Bool {
+    enum SendProgress { case sent, notYet, conversationChanged }
+
+    private func waitUntilSent(_ baseline: SendBaseline, timeout: Duration = .seconds(4)) async -> SendProgress {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(150))
             guard let state = try? await call("sendState", "sendState()", logFailures: false) as? [String: Any] else { continue }
+            // Evidence from another conversation proves nothing about this send.
+            guard (state["conversationId"] as? String) == baseline.conversationID else { return .conversationChanged }
             let chars = (state["composerChars"] as? NSNumber)?.intValue ?? -1
             let outgoing = (state["outgoing"] as? NSNumber)?.intValue ?? 0
             let attachments = (state["attachments"] as? NSNumber)?.intValue ?? -1
-            if baseline.hadText && chars == 0 { return true }
-            if baseline.attachments > 0 && attachments == 0 { return true }
-            if outgoing > baseline.outgoing { return true }
+            if baseline.hadText && chars == 0 { return .sent }
+            if baseline.attachments > 0 && attachments == 0 { return .sent }
+            if outgoing > baseline.outgoing { return .sent }
         }
-        return false
+        return .notYet
     }
 
     func attach(_ files: [OutgoingFile], to conversationID: String) async throws {
+        try await exclusive { try await attachNow(files, to: conversationID) }
+    }
+
+    private func attachNow(_ files: [OutgoingFile], to conversationID: String) async throws {
         Log.info("Attaching \(files.count) file(s) to conversation \(conversationID)", category: "bridge")
         // Files travel in ~1.5 MB pieces: one giant base64 string would need several
         // times the file's size in memory on both sides.
@@ -456,9 +561,11 @@ final class MessagesBridge: NSObject {
     /// Starts (or opens) a conversation with a phone number or contact name;
     /// returns the conversation id Google Messages navigated to.
     func startConversation(with recipient: String) async throws -> String {
-        let result = try await call("startConversation", "startConversation(to)", ["to": recipient])
-        guard let id = result as? String else { throw BridgeError.unexpectedResult }
-        return id
+        try await exclusive {
+            let result = try await call("startConversation", "startConversation(to)", ["to": recipient])
+            guard let id = result as? String else { throw BridgeError.unexpectedResult }
+            return id
+        }
     }
 
     /// Returns image bytes for a `blob:` / `https:` URL from the page,
@@ -503,6 +610,12 @@ final class MessagesBridge: NSObject {
     enum BridgeError: LocalizedError {
         case unexpectedResult
         case notSent
+        /// Real input was about to be used, but the conversation, text or attachments had changed.
+        case sendStopped(String)
+        /// Something changed mid-send, so Relay can't tell whether Google sent it.
+        case maybeSent
+        /// Google's box doesn't hold the attachments Relay put there (found -1: some, count unknown).
+        case attachmentsChanged(expected: Int, found: Int)
         case reaction(String)
         /// A failed action with a user-readable reason (e.g. deleting a conversation).
         case action(String)
@@ -518,9 +631,27 @@ final class MessagesBridge: NSObject {
                 message
             case .notSent:
                 "Google Messages didn’t send the message. It’s still in Google’s message box; try View ▸ Show Google Messages Web."
+            case .sendStopped(let what):
+                what == "conversation"
+                    ? "Stopped before sending: Google Messages switched to a different conversation. Nothing was sent."
+                    : "Stopped before sending: Google’s message box changed (\(what)). Nothing was sent."
+            case .maybeSent:
+                "Google Messages may or may not have sent this message. Check the conversation before sending it again."
+            case let .attachmentsChanged(expected, found):
+                Self.attachmentsChangedMessage(expected: expected, found: found)
             case let .javaScript(command, message, _):
                 "\(message)\n\n(\(command) failed. Details are in Help ▸ Show Log File.)"
             }
+        }
+
+        static func attachmentsChangedMessage(expected: Int, found: Int) -> String {
+            if expected == 0 {
+                let what = found > 0 ? (found == 1 ? "1 attachment" : "\(found) attachments") : "an attachment"
+                return "Nothing was sent: Google’s message box for this conversation holds \(what) Relay didn’t put there, "
+                    + "and it would have gone with your message. Remove it with View ▸ Show Google Messages Web."
+            }
+            let files = expected == 1 ? "attachment Relay added is" : "\(expected) attachments Relay added are"
+            return "Nothing was sent: the \(files) no longer in Google’s message box. Attach again, then send."
         }
     }
 

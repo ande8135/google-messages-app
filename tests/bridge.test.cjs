@@ -145,15 +145,15 @@ test('reacts to a message through Google’s reaction menu', async () => {
   await page.close();
 });
 
-test('removes a pending attachment from the composer', async () => {
+test('removes every pending attachment from the composer', async () => {
   await load();
   const b64 = Buffer.from('hi').toString('base64');
   const files = [{ name: 'a.txt', type: 'text/plain', base64: b64 }, { name: 'b.txt', type: 'text/plain', base64: b64 }];
   await page.evaluate((f) => window.__relay.attachFiles('101', f), files);
   assert.equal((await page.evaluate(() => window.__relay.sendState())).attachments, 2);
-  assert.equal(await page.evaluate(() => window.__relay.removeAttachment('101', 0)), true);
-  assert.deepEqual(await page.evaluate(() => window.__attached), ['b.txt:text/plain:2']);
-  assert.equal((await page.evaluate(() => window.__relay.sendState())).attachments, 1);
+  assert.equal(await page.evaluate(() => window.__relay.removeAttachments('101')), true);
+  assert.deepEqual(await page.evaluate(() => window.__attached), []);
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).attachments, 0);
   await page.close();
 });
 
@@ -211,8 +211,8 @@ test('logs command failures with selector details', async () => {
   await load();
   await page.evaluate(() => document.querySelector('mws-conversations-list').remove());
   await page.evaluate(() => history.pushState({}, '', '/web/conversations/999'));
-  const err = await page.evaluate(() => window.__relay.sendMessage('', 'hi').then(() => null, (e) => e.message));
-  assert.match(err, /message box was not found/);
+  const err = await page.evaluate(() => window.__relay.sendMessage('999', 'hi').then(() => null, (e) => e.message));
+  assert.match(err, /couldn’t confirm its message box/);
   const failure = events.find((e) => e.type === 'log' && e.payload.level === 'error');
   assert.ok(failure, 'expected an error log event');
   assert.match(failure.payload.message, /sendMessage failed: .*path=\/web\/conversations\/999 .*composeInput=none/);
@@ -357,7 +357,8 @@ test('hands off to real input when Google ignores scripted presses, and a real c
   assert.ok(events.some((e) => e.type === 'log' && /asking Relay for real input/.test(e.payload.message)));
 
   // What Relay's native side does: locate Send, click it with a real (trusted) event.
-  const target = await page.evaluate(() => window.__relay.sendTarget());
+  const target = await page.evaluate(() => window.__relay.sendTarget('101', 'Needs a real click', 0));
+  assert.equal(target.ok, true);
   assert.ok(target.button, 'expected the visible Send button position');
   await page.mouse.click(target.button.x, target.button.y);
   const state = await page.evaluate(() => window.__relay.sendState());
@@ -375,7 +376,8 @@ test('a real Return key sends when the button ignores clicks', async () => {
   });
   const result = await page.evaluate(() => window.__relay.sendMessage('202', 'Needs Return', { trustedFallback: true }));
   assert.equal(result.needsTrustedInput, true);
-  const target = await page.evaluate(() => window.__relay.sendTarget());
+  const target = await page.evaluate(() => window.__relay.sendTarget('202', 'Needs Return', 0));
+  assert.equal(target.ok, true);
   assert.equal(target.composerFocused, true);
   await page.keyboard.press('Enter');
   await settle();
@@ -461,5 +463,221 @@ test('fetchImage refuses non-Google URLs', async () => {
   await load();
   const err = await page.evaluate(() => window.__relay.fetchImage('https://example.com/a.png').then(() => null, (e) => e.message));
   assert.match(err, /non-Google/);
+  await page.close();
+});
+
+// ---------- Integration safety: never the wrong conversation, text, attachment or item ----------
+
+const typeIntoGoogleBox = (text) =>
+  page.evaluate((t) => {
+    const box = document.querySelector('[data-e2e-message-input-box]');
+    box.textContent = t;
+    box.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  }, text);
+const lastMessage = async () => {
+  await settle();
+  return latest('thread').messages.at(-1);
+};
+
+test('text left in Google’s box is replaced, never sent along', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  await typeIntoGoogleBox('left over from before');
+  await page.evaluate(() => window.__relay.sendMessage('101', 'Fresh', { expectedAttachments: 0 }));
+  assert.equal((await lastMessage()).text, 'Fresh');
+  await page.close();
+});
+
+test('an attachment-only send clears stale text first', async () => {
+  await load();
+  const b64 = Buffer.from('hi').toString('base64');
+  await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'a.txt', type: 'text/plain', base64: b }]), b64);
+  await typeIntoGoogleBox('stale words');
+  await page.evaluate(() => window.__relay.sendMessage('101', '', { expectedAttachments: 1 }));
+  assert.equal((await lastMessage()).text, '[attachment]');
+  await page.close();
+});
+
+test('refuses to send when Google’s box holds attachments Relay didn’t add', async () => {
+  await load();
+  const b64 = Buffer.from('hi').toString('base64');
+  await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'a.txt', type: 'text/plain', base64: b }]), b64);
+  const before = (await page.evaluate(() => window.__relay.sendState())).outgoing;
+  const result = await page.evaluate(() => window.__relay.sendMessage('101', 'a quick reply', { expectedAttachments: 0 }));
+  assert.equal(result.refused, 'attachments');
+  assert.equal(result.found, 1);
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).outgoing, before);
+  await page.close();
+});
+
+test('refuses to send when the attachments Relay added are gone', async () => {
+  await load();
+  const result = await page.evaluate(() => window.__relay.sendMessage('101', 'with photo', { expectedAttachments: 1 }));
+  assert.equal(result.refused, 'attachments');
+  assert.equal(result.found, 0);
+  await page.close();
+});
+
+test('real input is refused once another conversation is on screen', async () => {
+  await load(undefined, () => { window.__fixtureRequiresTrusted = true; });
+  const result = await page.evaluate(() => window.__relay.sendMessage('101', 'For Ada', { trustedFallback: true, expectedAttachments: 0 }));
+  assert.equal(result.needsTrustedInput, true);
+  await page.evaluate(() => window.__relay.openConversation('202'));
+  const target = await page.evaluate(() => window.__relay.sendTarget('101', 'For Ada', 0));
+  assert.equal(target.ok, false);
+  assert.equal(target.problem, 'conversation');
+  assert.equal(target.button, undefined);
+  await page.close();
+});
+
+test('real input is refused when the URL changed but the thread on screen did not', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  // Google updates the URL before it swaps the thread.
+  await page.evaluate(() => history.pushState({}, '', '/web/conversations/202'));
+  const target = await page.evaluate(() => window.__relay.sendTarget('202', '', 0));
+  assert.equal(target.ok, false);
+  assert.equal(target.problem, 'conversation');
+  await page.close();
+});
+
+test('real input is refused when the text in Google’s box changed', async () => {
+  await load(undefined, () => { window.__fixtureRequiresTrusted = true; });
+  await page.evaluate(() => window.__relay.sendMessage('101', 'Original', { trustedFallback: true, expectedAttachments: 0 }));
+  await typeIntoGoogleBox('Something else');
+  const target = await page.evaluate(() => window.__relay.sendTarget('101', 'Original', 0));
+  assert.equal(target.ok, false);
+  assert.equal(target.problem, 'text');
+  await page.close();
+});
+
+test('sendState names the conversation on screen', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('404'));
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).conversationId, '404');
+  await page.close();
+});
+
+test('a new conversation by exact contact name', async () => {
+  await load();
+  const id = await page.evaluate(() => window.__relay.startConversation('dana scully'));
+  await settle();
+  assert.equal(latest('conversations').find((c) => c.id === id).name, 'Dana Scully');
+  await page.close();
+});
+
+test('a partial name never picks a contact', async () => {
+  await load();
+  const err = await page.evaluate(() => window.__relay.startConversation('Chris').then(() => null, (e) => e.message));
+  assert.match(err, /No contact is named exactly “Chris”/);
+  assert.equal(await page.evaluate(() => location.pathname), '/web/conversations/new');
+  await page.close();
+});
+
+test('two contacts with the same name are refused', async () => {
+  await load();
+  const err = await page.evaluate(() => window.__relay.startConversation('Chris Evans').then(() => null, (e) => e.message));
+  assert.match(err, /More than one contact is named/);
+  await page.close();
+});
+
+test('a number reaches that number, even when Google files it under a contact', async () => {
+  await load(undefined, () => { window.__fixtureNumberShowsContact = true; });
+  const id = await page.evaluate(() => window.__relay.startConversation('+1 (555) 010-0002'));
+  await settle();
+  assert.equal(latest('conversations').find((c) => c.id === id).name, 'Chris Evans');
+  await page.close();
+});
+
+test('a reaction menu left open on another message is closed, never used', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  // A stale menu on m1 (as if an earlier attempt was interrupted).
+  await page.evaluate(() => document.querySelector('[data-react="m1"]').click());
+  assert.equal(await page.evaluate(() => document.querySelectorAll('mw-message-reactions-selector').length), 1);
+  assert.equal(await page.evaluate(() => window.__relay.reactToMessage('101', 'm3', '👍')), true);
+  await settle();
+  const msgs = latest('thread').messages;
+  assert.deepEqual(msgs.find((m) => m.id === 'm3').reactions.map((r) => r.emoji), ['👍']);
+  assert.deepEqual(msgs.find((m) => m.id === 'm1').reactions, []);
+  await page.close();
+});
+
+test('reacting stops if a stale menu won’t close', async () => {
+  await load(undefined, () => { window.__fixtureEscapeIgnored = true; });
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  await page.evaluate(() => document.querySelector('[data-react="m1"]').click());
+  const err = await page.evaluate(() => window.__relay.reactToMessage('101', 'm3', '👍').then(() => null, (e) => e.message));
+  assert.match(err, /Another menu is open/);
+  await settle();
+  assert.deepEqual(latest('thread').messages.find((m) => m.id === 'm1').reactions, []);
+  await page.close();
+});
+
+test('a menu left open for another conversation is never used to delete', async () => {
+  await load(undefined, () => { window.__fixtureEscapeIgnored = true; window.__fixtureNoConfirm = true; });
+  await settle();
+  // Grace's ⋮ menu is open (its "Move to trash" would delete Grace).
+  await page.evaluate(() => document.querySelector('.more[data-id="202"]').click());
+  await page.evaluate(() => window.__relay.deletePrepare('101'));
+  const err = await page.evaluate(() => window.__relay.deleteOpen('101').then(() => null, (e) => e.message));
+  assert.match(err, /Another menu or dialog is open/);
+  await settle();
+  assert.deepEqual(latest('conversations').map((c) => c.id).sort(), ['101', '202', '404']);
+  await page.close();
+});
+
+test('a stale menu is closed first, then only the chosen conversation is deleted', async () => {
+  await load(undefined, () => { window.__fixtureAriaControls = true; });
+  await settle();
+  await page.evaluate(() => document.querySelector('.more[data-id="202"]').click());
+  await page.evaluate(() => window.__relay.deletePrepare('101'));
+  const opened = await page.evaluate(() => window.__relay.deleteOpen('101'));
+  assert.equal(opened.found, true);
+  assert.equal(opened.menuOpen, true);
+  assert.equal((await page.evaluate(() => window.__relay.deleteChoose('101'))).done, true);
+  await settle();
+  assert.deepEqual(latest('conversations').map((c) => c.id).sort(), ['202', '404']);
+  await page.close();
+});
+
+test('deleteChoose refuses a conversation it was not started for', async () => {
+  await load();
+  await settle();
+  await page.evaluate(() => window.__relay.deletePrepare('202'));
+  await page.evaluate(() => window.__relay.deleteOpen('202'));
+  const err = await page.evaluate(() => window.__relay.deleteChoose('101').then(() => null, (e) => e.message));
+  assert.match(err, /lost track/);
+  await settle();
+  assert.equal(latest('conversations').length, 3);
+  await page.close();
+});
+
+test('the ⋮ button is never handed out for a real click while it is invisible', async () => {
+  await load();
+  await settle();
+  await page.evaluate(() => window.__relay.deletePrepare('202'));
+  const opened = await page.evaluate(() => window.__relay.deleteOpen('202'));
+  // The fixture's ⋮ is opacity 0 but has a size; a 0×0 one must give no point.
+  await page.evaluate(() => { const b = document.querySelector('.more[data-id="404"]'); b.style.cssText = 'width:0;height:0;padding:0;border:0;overflow:hidden'; });
+  await page.evaluate(() => window.__relay.deletePrepare('404'));
+  const zero = await page.evaluate(() => window.__relay.deleteOpen('404').catch((e) => ({ error: e.message })));
+  assert.equal(opened.found, true);
+  assert.equal(zero.opener ?? null, null);
+  await page.close();
+});
+
+test('a group whose header is shortened differently from its list name can still be sent to', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  // Google's list says "Alice, Bob" but the header spells the group out differently.
+  await page.evaluate(() => {
+    window.__renameHeader = () => { const h = document.querySelector('mws-conversation-header h2'); if (h && location.pathname.endsWith('/404') && h.textContent !== 'Bob and Alice') h.textContent = 'Bob and Alice'; };
+    new MutationObserver(() => window.__renameHeader()).observe(document.getElementById('main'), { childList: true, subtree: true });
+  });
+  await page.evaluate(() => window.__relay.sendMessage('404', 'Hello group', { expectedAttachments: 0 }));
+  assert.equal((await lastMessage()).text, 'Hello group');
+  const target = await page.evaluate(() => window.__relay.sendTarget('404', '', 0));
+  assert.equal(target.ok, true);
   await page.close();
 });

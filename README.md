@@ -150,6 +150,18 @@ You can always use ⌥⌘G to work in Google's own interface in the meantime.
 - **Where you left off:** Relay reopens the conversation you had open and keeps unsent drafts
   (stored in the local copy, so turning that off in Settings turns this off too).
 
+## Safety checks on actions
+
+Relay drives Google's page for you, so every action that sends, deletes or reacts checks it has the right target first, and does nothing if it can't tell:
+
+- **One action at a time.** Opening, sending, attaching, reacting and deleting run in order, never interleaved, so switching conversations can't land between typing a message and pressing Send.
+- **Sending.** Google must be showing the conversation you're sending to (its address and its header). Google's message box is set to exactly your message. Leftover text is replaced, never sent along. The number of attachments in Google's box must match what Relay added. Before any real click or Return key, Relay checks the conversation and the text again. If anything changed, nothing is pressed. A reply from a notification is never sent while files are waiting in that conversation.
+- **New conversations.** Relay only picks a contact that matches exactly: the same phone number, or exactly that name. It refuses a partial name, or two contacts with the same name. It never presses Return to take Google's first guess.
+- **Deleting.** Relay first closes any menu or dialog that's already open, or stops if it can't. It uses only the menu its own ⋮ press opened (the one named by `aria-controls`). It confirms only the dialog that appears after that.
+- **Reactions.** Only the menu that belongs to the chosen message is used.
+- **Removing an attachment.** Relay never removes one by position. It empties Google's box and attaches the rest again.
+- **Real clicks** land only on a visible element that is on top at that point, never on a hidden or zero-size one.
+
 ## Tests
 
 ```zsh

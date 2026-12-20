@@ -34,7 +34,7 @@
         { id: 'x5', out: false, text: 'Bob again' },
       ]},
     };
-    const lastText = (c) => c.msgs.at(-1);
+    const lastText = (c) => c.msgs.at(-1) || { text: '', out: false };
     function renderList() {
       document.getElementById('list').innerHTML = Object.entries(convs).map(([id, c]) => `
         <mws-conversation-list-item>
@@ -55,8 +55,10 @@
       document.querySelector('.cdk-overlay-container')?.remove();
       const overlay = document.createElement('div');
       overlay.className = 'cdk-overlay-container';
-      overlay.innerHTML = '<div class="mat-mdc-menu-panel" role="menu"><button role="menuitem">Archive</button><button role="menuitem" data-e2e-conversation-delete>Move to trash</button></div>';
+      overlay.innerHTML = `<div class="mat-mdc-menu-panel" role="menu" id="menu-${id}"><button role="menuitem">Archive</button><button role="menuitem" data-e2e-conversation-delete>Move to trash</button></div>`;
       document.body.appendChild(overlay);
+      // Like Material's menu trigger: the open menu is named by aria-controls.
+      if (window.__fixtureAriaControls) document.querySelector(`.more[data-id="${id}"]`)?.setAttribute('aria-controls', `menu-${id}`);
       overlay.querySelectorAll('[role=menuitem]')[1].addEventListener('click', () => {
         if (window.__fixtureNoConfirm) { delete convs[id]; overlay.remove(); render(); return; }
         overlay.innerHTML = '<mat-dialog-container role="dialog"><p>Delete this conversation?</p><button>Cancel</button><button>Move to trash</button></mat-dialog-container>';
@@ -201,17 +203,47 @@
         render();
       }
     });
+    // Escape closes menus and dialogs, like Material (unless a test says it doesn't).
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || window.__fixtureEscapeIgnored) return;
+      document.querySelectorAll('mw-message-reactions-selector').forEach((n) => n.remove());
+      document.querySelector('.cdk-overlay-container')?.remove();
+    });
+    const contacts = [
+      { name: 'Chris Evans', number: '+1 555 010 0001' },
+      { name: 'Chris Evans', number: '+1 555 010 0002' },
+      { name: 'Chris Pratt', number: '+1 555 010 0003' },
+      { name: 'Dana Scully', number: '+1 555 010 0004' },
+    ];
+    let nextId = 303;
+    function openNew(name) {
+      const id = String(nextId++);
+      convs[id] = { name, unread: false, msgs: [] };
+      history.pushState({}, '', `/web/conversations/${id}`);
+      render();
+    }
     function route() {
       if (location.pathname.endsWith('/conversations/new')) {
         document.getElementById('main').innerHTML = `<mw-contact-chips-input><input></mw-contact-chips-input><div id="sug"></div>`;
         const input = document.querySelector('mw-contact-chips-input input');
         input.addEventListener('input', () => {
-          document.getElementById('sug').innerHTML = `<mw-contact-selector-button><button>Send to ${input.value}</button></mw-contact-selector-button>`;
-          document.querySelector('#sug button').addEventListener('click', () => {
-            convs['303'] = { name: input.value, unread: false, msgs: [] };
-            history.pushState({}, '', '/web/conversations/303');
-            render();
+          const value = input.value;
+          const isNumber = /^[\d\s()+\-.]+$/.test(value);
+          const digits = value.replace(/\D/g, '');
+          const found = contacts.filter((c) =>
+            isNumber ? c.number.replace(/\D/g, '').includes(digits) : c.name.toLowerCase().includes(value.toLowerCase())
+          );
+          const sug = document.getElementById('sug');
+          sug.innerHTML =
+            (isNumber ? `<mw-contact-selector-button><button>Send to ${value}</button></mw-contact-selector-button>` : '') +
+            found.map((c, i) => `<mw-contact-list-item data-i="${i}"><button><div>${c.name}</div><div>${c.number}</div></button></mw-contact-list-item>`).join('');
+          sug.querySelector('mw-contact-selector-button button')?.addEventListener('click', () => {
+            const known = contacts.find((c) => c.number.replace(/\D/g, '').endsWith(digits));
+            openNew(known && window.__fixtureNumberShowsContact ? known.name : value);
           });
+          sug.querySelectorAll('mw-contact-list-item').forEach((el) =>
+            el.querySelector('button').addEventListener('click', () => openNew(found[Number(el.dataset.i)].name))
+          );
         });
         return;
       }

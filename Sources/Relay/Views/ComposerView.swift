@@ -23,7 +23,7 @@ struct ComposerView: View {
                                 Label(name, systemImage: "paperclip")
                                     .lineLimit(1)
                                 Button {
-                                    Task { await store.removeAttachment(at: index) }
+                                    Task { await store.removeAttachment(at: index, in: conversationID) }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .foregroundStyle(.secondary)

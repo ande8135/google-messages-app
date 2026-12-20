@@ -80,6 +80,22 @@ final class RecipientMatchTests: XCTestCase {
         XCTAssertFalse(RecipientMatch.matches("Ada", conversationName: "Ada Lovelace"))
     }
 
+    func testCountryCodesAreNotIgnored() {
+        // A different national number that merely ends the same way is not the same number.
+        XCTAssertFalse(RecipientMatch.matches("+44 2512999320", conversationName: "+1 251 299 9320"))
+        XCTAssertFalse(RecipientMatch.matches("+44 20 7946 0958", conversationName: "020 7946 0958"))
+        XCTAssertTrue(RecipientMatch.samePhoneNumber("+44 7700 900123", "7700 900123"))
+        XCTAssertFalse(RecipientMatch.samePhoneNumber("555 0100", "+1 202 555 0100"))
+    }
+
+    func testOnlyAnUnmistakableConversationIsPicked() {
+        let conversations = [(id: "1", name: "Chris Evans"), (id: "2", name: "Chris Evans"), (id: "3", name: "Dana Scully"), (id: "4", name: "(251) 299-9320")]
+        XCTAssertEqual(RecipientMatch.match("dana scully", among: conversations), .one("3"))
+        XCTAssertEqual(RecipientMatch.match("Chris Evans", among: conversations), .several)
+        XCTAssertEqual(RecipientMatch.match("Chris", among: conversations), RecipientMatch.Result.none)
+        XCTAssertEqual(RecipientMatch.match("+1 251 299 9320", among: conversations), .one("4"))
+    }
+
     func testShortNumbersAndGroupsDoNotMatchByDigits() {
         XCTAssertFalse(RecipientMatch.matches("12345", conversationName: "12345 Main St"))
         XCTAssertFalse(RecipientMatch.matches("+12512999320", conversationName: "Ada, (251) 299-9320"))

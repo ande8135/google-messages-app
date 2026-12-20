@@ -1036,17 +1036,42 @@
     '😡': /angry|rage|pout|mad|1f621|1f620/i,
   };
 
-  /** The open reaction menu: Google's overlay panels only (never the conversation or message lists). */
-  function reactionMenuRoots() {
-    // The emoji popup is <mw-message-reactions-selector>, which may sit inside the message itself.
-    // (<mw-message-reactions-menu> is only the button that opens it.)
-    const own = [...document.querySelectorAll('mw-message-reactions-selector')];
+  /** Every reaction menu that is open anywhere (to close stale ones before starting). */
+  function allReactionMenus() {
+    const selectors = [...document.querySelectorAll('mw-message-reactions-selector')];
     const panels = [...document.querySelectorAll('.cdk-overlay-pane, .mat-mdc-menu-panel')].filter(
       (n) =>
         !n.closest('mws-message-wrapper, mws-conversations-list, mws-messages-list, mws-message-compose') &&
-        !n.querySelector('mws-conversation-list-item, mws-message-wrapper')
+        !n.querySelector('mws-conversation-list-item, mws-message-wrapper') &&
+        !!n.querySelector('button, [role="button"], [role="menuitem"], [role="option"]')
     );
-    return [...new Set([...own, ...panels])];
+    const roots = [...new Set([...selectors, ...panels])];
+    return roots.filter((r) => !roots.some((o) => o !== r && o.contains(r)));
+  }
+
+  /**
+   * The reaction menu for message `messageId`, and only it: the popup inside that
+   * message, or else the single loose menu (never one inside another message, and
+   * never a guess between several).
+   */
+  function reactionMenuRoots(messageId = reactCurrent) {
+    const wrapperSelector = SEL.messageWrapper.join(',');
+    const wrapper = messageId && document.querySelector(reactSel(messageId));
+    if (!wrapper) return [];
+    const own = [...wrapper.querySelectorAll('mw-message-reactions-selector')];
+    if (own.length) return own;
+    const loose = allReactionMenus().filter((r) => !r.closest(wrapperSelector));
+    return loose.length === 1 ? loose : [];
+  }
+
+  /** Closes reaction (or other) menus left open, so a stale one can't be used. */
+  async function closeStaleMenus() {
+    if (!allReactionMenus().length && !openMenuPanels().length) return true;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    const backdrop = document.querySelector('.cdk-overlay-backdrop');
+    if (backdrop) backdrop.click();
+    return !!(await waitFor(() => !allReactionMenus().length && !openMenuPanels().length, 800));
   }
 
   /** Everything that could name an option: labels, picture sources, emoji data. */
@@ -1071,9 +1096,9 @@
   }
 
   /** Controls inside Google's open reaction menu, with their labels (emoji or words). */
-  function reactionMenuOptions() {
+  function reactionMenuOptions(messageId = reactCurrent) {
     const out = [];
-    for (const root of reactionMenuRoots()) {
+    for (const root of reactionMenuRoots(messageId)) {
       for (const n of root.querySelectorAll('button, [role="button"], [role="menuitem"], [role="option"], img[aria-label], [data-emoji]')) {
         // Never count the button that opens the popup as one of its options.
         if (n.closest('[data-e2e-message-reactions-menu], mw-message-reactions-menu')) continue;
@@ -1098,7 +1123,10 @@
 
   /** Scrolls the message into view and returns where to hover. */
   async function reactPrepare(conversationId, messageId) {
-    if (conversationId && !(await openConversation(conversationId))) throw new Error('Could not open the conversation.');
+    if (!conversationId || !(await openConversation(conversationId))) throw new Error('Could not open the conversation.');
+    reactConversation = conversationId;
+    reactCurrent = messageId;
+    if (!(await closeStaleMenus())) throw new Error('Another menu is open in Google Messages. Close it with View ▸ Show Google Messages Web, then try again.');
     const wrapper = await waitFor(() => document.querySelector(reactSel(messageId)), 3000);
     if (!wrapper) throw new Error('That message is no longer on screen in Google Messages.');
     wrapper.scrollIntoView({ block: 'center' });
@@ -1126,6 +1154,8 @@
 
   /** Finds Google's react button (after a hover) and tries a scripted click on it. */
   async function reactOpen(messageId) {
+    assertShowing(reactConversation, 'reacting');
+    reactCurrent = messageId;
     const wrapper = document.querySelector(reactSel(messageId));
     if (!wrapper) throw new Error('That message is no longer on screen in Google Messages.');
     const tryFind = () => {
@@ -1160,16 +1190,16 @@
           `focus on ${document.activeElement ? document.activeElement.localName : 'none'} | ` +
           (f.actions ? outline(f.actions, 0, 5).join(' / ') : '')
       );
-      return { opener: null, point: c };
+      return { found: false, opener: null, point: c };
     }
-    reactCurrent = messageId;
     log('info', `react: pressing ${describeNode(found.opener)}; its buttons: ${found.buttons.map((b) => b.getAttribute('aria-label') || b.localName).join(' | ')}`);
     pressButton(found.opener);
-    const menuOpen = !!(await waitFor(() => reactionMenuOptions().length > 0, 1000));
-    return { opener: center(found.opener), menuOpen };
+    const menuOpen = !!(await waitFor(() => reactionMenuOptions(messageId).length > 0, 1000));
+    return { found: true, opener: clickPoint(found.opener), menuOpen };
   }
 
   let reactCurrent = null;
+  let reactConversation = null;
   const describeNode = (n) =>
     n ? `${n.localName}[${[...n.attributes].filter((a) => a.name !== 'style').map((a) => `${a.name}=${a.value.slice(0, 50)}`).join(',')}]` : 'none';
 
@@ -1191,12 +1221,13 @@
 
   /** Picks the emoji in Google's menu: scripted first, else returns where to click. */
   async function reactPick(messageId, emoji, scripted = true) {
-    const want = plainEmoji(emoji);
-    const find = () => reactionMenuOptions().find((o) => matchesEmoji(o, emoji));
+    assertShowing(reactConversation, 'reacting');
+    if (messageId !== reactCurrent) throw new Error('The reaction menu belongs to a different message, so nothing was done.');
+    const find = () => reactionMenuOptions(messageId).find((o) => matchesEmoji(o, emoji));
     let option = find();
     if (!option) {
       // Not in the quick row: try the menu's "more" control, if it has one.
-      const more = reactionMenuOptions().find((o) => /\b(more|add|plus|expand|all emoji)\b|^\+$/i.test(o.label));
+      const more = reactionMenuOptions(messageId).find((o) => /\b(more|add|plus|expand|all emoji)\b|^\+$/i.test(o.label));
       if (more) {
         pressButton(more.node);
         option = await waitFor(find, 2000);
@@ -1211,8 +1242,8 @@
           `menus: ${reactionMenuRoots().map((r) => outline(r, 0, 4).join(' / ')).join(' || ').slice(0, 1200)}; ` +
           `overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 1200) : 'none'}`
       );
+      const supported = [...new Set(reactionMenuOptions(messageId).flatMap((o) => `${o.label} ${o.hay}`.match(PICTOGRAPH) || []))];
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-      const supported = [...new Set(reactionMenuOptions().flatMap((o) => `${o.label} ${o.hay}`.match(PICTOGRAPH) || []))];
       throw new Error(
         supported.length
           ? `Google Messages for web only supports these reactions: ${supported.join(' ')}`
@@ -1225,7 +1256,9 @@
       pressButton(option.node);
       if (await reactApplied(messageId, 1500)) return { done: true };
     }
-    return { done: false, option: center(option.node) };
+    const point = clickPoint(option.node);
+    if (!point) throw new Error('Google’s reaction menu moved before Relay could click it. Try again.');
+    return { done: false, option: point };
   }
 
   /** Did the message's reactions change since reactPrepare? */
@@ -1245,7 +1278,7 @@
   async function reactToMessage(conversationId, messageId, emoji) {
     await reactPrepare(conversationId, messageId);
     const opened = await reactOpen(messageId);
-    if (!opened.opener) throw new Error('Google Messages offers no reaction button for this message.');
+    if (!opened.found) throw new Error('Google Messages offers no reaction button for this message.');
     if (!opened.menuOpen && !(await reactMenuReady())) throw new Error('Google’s reaction menu didn’t open.');
     const picked = await reactPick(messageId, emoji, true);
     if (!picked.done && !(await reactApplied(messageId))) throw new Error('Clicked the reaction, but Google Messages did not apply it.');
@@ -1264,21 +1297,58 @@
     } catch (_) {}
   }
 
-  /** For Relay's real (OS-level) input fallback: focus the box and locate Send. */
-  function sendTarget() {
+  /** The composer's full text, with picture-emoji turned back into characters. */
+  const composerFullText = (el) => (el ? (el.isContentEditable ? textWithEmoji(el) : clean(el.value)) : '');
+  const sameText = (a, b) => normName(a) === normName(b);
+
+  /**
+   * Is the composer exactly what Relay means to send, to the right conversation?
+   * Returns null when it is, else a short reason (no message content, for the log).
+   */
+  function composerProblem(id, body, expectedAttachments) {
+    if (!showing(id)) return 'conversation';
     const box = q(document, SEL.composeInput);
-    if (box) placeCaretAtEnd(box);
+    if (!box) return 'no message box';
+    if (!sameText(composerFullText(box), body || '')) return 'text';
+    if (typeof expectedAttachments === 'number' && attachmentCount() !== expectedAttachments) return 'attachments';
+    return null;
+  }
+
+  /** A point to click with real input, only if `el` is visible and on top there. */
+  function clickPoint(el) {
+    if (!el || !isVisible(el)) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    const c = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    if (c.x < 0 || c.y < 0 || c.x > innerWidth || c.y > innerHeight) return null;
+    const hit = document.elementFromPoint(c.x, c.y);
+    return hit && (hit === el || el.contains(hit)) ? c : null;
+  }
+
+  /**
+   * For Relay's real (OS-level) input fallback: checks the conversation and the
+   * composer are still exactly as Relay left them, focuses the box and locates Send.
+   */
+  function sendTarget(id, body, expectedAttachments) {
+    const problem = composerProblem(id, body, expectedAttachments);
+    if (problem) {
+      log('error', `sendTarget: refusing real input (${problem} changed)`);
+      return { ok: false, problem };
+    }
+    const box = q(document, SEL.composeInput);
+    placeCaretAtEnd(box);
     const button = enabledSendButton();
-    const r = button && isVisible(button) ? button.getBoundingClientRect() : null;
     return {
-      button: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null,
+      ok: true,
+      button: button ? clickPoint(button) : null,
       viewport: { width: window.innerWidth, height: window.innerHeight },
-      composerFocused: !!box && document.activeElement === box,
+      composerFocused: document.activeElement === box,
     };
   }
 
   function sendState() {
     return {
+      conversationId: currentConversationId(),
       composerChars: composerText(q(document, SEL.composeInput)).length,
       attachments: attachmentCount(),
       outgoing: outgoingCount(),
@@ -1292,52 +1362,144 @@
     }
   }
 
+  // ---------- Making sure an action reaches the right conversation ----------
+  // Google changes the URL before it swaps the thread on screen, so the URL alone
+  // doesn't prove the composer belongs to that conversation: the header must agree.
+  const normName = (s) => plainEmoji(clean(s)).replace(/\s+/g, ' ').trim().toLowerCase();
+  const digitsOf = (s) => (s || '').replace(/\D/g, '');
+  /** Same phone number: identical digits, or one is the other with a country code (1–3 digits) in front. */
+  function samePhoneNumber(a, b) {
+    const x = digitsOf(a);
+    const y = digitsOf(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+    const [short, long] = x.length < y.length ? [x, y] : [y, x];
+    return short.length >= 10 && long.length - short.length <= 3 && long.endsWith(short);
+  }
+  const listNameOf = (id) => {
+    const item = conversationItemOf(id);
+    return item ? textOf(q(item, SEL.conversationName)) : '';
+  };
+  const headerName = () => {
+    const header = q(document, SEL.threadHeader);
+    return header ? textOf(q(header, SEL.threadTitle)) : '';
+  };
+  /** The header that was on screen before we switched away from another conversation. */
+  let staleHeader = null;
+  /** The header each conversation showed once Relay saw it open. */
+  const confirmedHeader = new Map();
+
+  /** Is Google showing conversation `id` (URL and header both agree)? */
+  function showing(id) {
+    if (!id || currentConversationId() !== id) return false;
+    const have = normName(headerName());
+    if (!have) return true; // no header to compare: the URL decides
+    if (staleHeader !== null && have === staleHeader && normName(listNameOf(id)) !== have) return false; // still the previous thread
+    if (confirmedHeader.get(id) === have) return true;
+    const want = normName(listNameOf(id));
+    if (!want) return true;
+    // Long names (groups) may be shortened differently in the list and the header.
+    if (want === have || want.startsWith(have) || have.startsWith(want) || samePhoneNumber(want, have)) return true;
+    // The names don't line up: accept only a thread that visibly changed since the previous one.
+    return staleHeader !== null && have !== staleHeader;
+  }
+
+  /** Throws unless Google is showing conversation `id`. Called right before anything is pressed. */
+  function assertShowing(id, what) {
+    if (showing(id)) return;
+    log('error', `${what}: stopped, Google is not showing the expected conversation (url=${currentConversationId() === id ? 'ok' : 'different'})`);
+    throw new Error(`Stopped before ${what}: Google Messages isn’t showing that conversation any more, so nothing was done.`);
+  }
+
   async function openConversation(id) {
     if (!id) return false;
     if (currentConversationId() !== id) {
+      staleHeader = currentConversationId() ? normName(headerName()) || null : null;
       const link = findConversationLink(id);
       if (link) link.click();
       else navigate(`/web/conversations/${encodeURIComponent(id)}`);
     }
-    const ok = await waitFor(() => currentConversationId() === id && q(document, SEL.composeInput), 8000);
+    const ok = await waitFor(() => showing(id) && q(document, SEL.composeInput), 8000);
+    if (ok) {
+      const header = normName(headerName());
+      if (header) confirmedHeader.set(id, header);
+      staleHeader = null;
+      await sleep(60); // let the composer settle on the new thread
+    }
     schedule();
-    return !!ok;
+    return !!(ok && showing(id));
   }
 
   /**
+   * Sends exactly `body` (plus exactly the attachments Relay put there) to
+   * conversation `id`, and nothing else:
+   * - the conversation must be the one on screen (URL and header) before anything is pressed;
+   * - text left in Google's box is replaced, never sent along;
+   * - options.expectedAttachments: how many attachments Relay put in the box. If Google's
+   *   box holds a different number, nothing is sent ({ refused: 'attachments' }).
    * options.trustedFallback: instead of failing when Google ignores the scripted
    * press, return { needsTrustedInput: true } so Relay can click Send / press Return
    * with real macOS input events.
    */
   async function sendMessage(id, body, options = {}) {
-    if (id && !(await openConversation(id))) {
+    if (!id) throw new Error('No conversation to send to.');
+    body = body || '';
+    if (!(await openConversation(id))) {
       throw new Error(
         currentConversationId() === id
-          ? 'The conversation opened, but its message box was not found (Google may have changed its page).'
-          : 'Could not open the conversation in Google Messages.'
+          ? 'The conversation opened, but Relay couldn’t confirm its message box (Google may have changed its page). Nothing was sent.'
+          : 'Could not open the conversation in Google Messages. Nothing was sent.'
       );
     }
     const input = await waitFor(() => q(document, SEL.composeInput), 5000);
     if (!input) throw new Error('The message box was not found (Google may have changed its page).');
+    const visibleEnabled = () => qa(document, SEL.sendButton).find((b) => isEnabled(b) && isVisible(b)) || null;
+
+    // 1. Empty Google's box: whatever someone left there must not go out with this message.
+    if (composerFullText(input)) {
+      setNativeValue(input, '');
+      await waitFor(() => !composerFullText(input), 1000);
+      if (composerFullText(input)) throw new Error('Google’s message box has other text in it that Relay couldn’t clear, so nothing was sent.');
+    }
+
+    // 2. With the box empty, Send is enabled only if something is attached.
+    await waitFor(() => !visibleEnabled(), 400);
+    const found = attachmentCount();
+    const sendReady = !!visibleEnabled();
+    const expected = typeof options.expectedAttachments === 'number' ? options.expectedAttachments : null;
+    if (expected !== null) {
+      const mismatch =
+        expected === 0 ? found > 0 || sendReady : found > 0 ? found !== expected : !sendReady;
+      if (mismatch) {
+        log('error', `sendMessage: refused, Relay expected ${expected} attachment(s); Google's box shows ${found} (send enabled: ${sendReady})`);
+        return { sent: false, refused: 'attachments', expected, found: found || (sendReady ? -1 : 0) };
+      }
+      if (expected > 0 && found === 0) log('info', 'sendMessage: attachment previews not recognised; going by the Send button');
+    }
+
+    // 3. Type the message and check the box holds exactly it.
     if (body) {
       const method = setNativeValue(input, body);
-      const typed = await waitFor(() => composerText(input).length > 0, 1000);
+      await waitFor(() => sameText(composerFullText(input), body), 1000);
       log('debug', `sendMessage: typed via ${method}, composer has ${composerText(input).length} chars`);
-      if (!typed) throw new Error('Could not type into the Google Messages message box.');
+      if (!composerFullText(input)) throw new Error('Could not type into the Google Messages message box.');
+      if (!sameText(composerFullText(input), body)) {
+        throw new Error('Google’s message box didn’t end up holding exactly your message, so nothing was sent.');
+      }
     }
-    const hadText = composerText(input).length > 0;
+    const hadText = !!body;
     const attachmentsBefore = attachmentCount();
     const outgoingBefore = outgoingCount();
-    // Google's hidden duplicate Send button may already be "enabled"; only the visible one counts.
-    const visibleEnabled = () => qa(document, SEL.sendButton).find((b) => isEnabled(b) && isVisible(b)) || null;
-    if (!hadText && !attachmentsBefore && !(await waitFor(visibleEnabled, 1000))) {
+    if (!hadText && !attachmentsBefore && !sendReady) {
       throw new Error('Nothing to send: Google Messages has no text or attachment in the message box.');
     }
 
-    // Wait for the visible Send to enable.
-    const button = (await waitFor(visibleEnabled, 3000)) || enabledSendButton();
+    // 4. Last check, then press Send.
+    const button = (await waitFor(visibleEnabled, 3000)) || null;
+    assertShowing(id, 'sending');
+    if (body && !sameText(composerFullText(input), body)) throw new Error('Google’s message box changed before Send, so nothing was sent.');
     if (button) {
-      log('debug', `sendMessage: pressing Send (${isVisible(button) ? 'visible' : 'hidden'} button)`);
+      log('debug', 'sendMessage: pressing Send');
       pressButton(button);
     } else {
       log('info', 'sendMessage: Send button stayed disabled, pressing Enter instead');
@@ -1347,9 +1509,10 @@
     // Success = the composer emptied after holding text, or a new outgoing bubble appeared.
     const sent = await waitFor(
       () =>
-        (hadText && !composerText(input)) ||
-        (attachmentsBefore > 0 && attachmentCount() === 0) ||
-        outgoingCount() > outgoingBefore,
+        currentConversationId() === id &&
+        ((hadText && !composerText(input)) ||
+          (attachmentsBefore > 0 && attachmentCount() === 0) ||
+          outgoingCount() > outgoingBefore),
       options.trustedFallback ? 2000 : 5000
     );
     if (!sent && options.trustedFallback) {
@@ -1403,9 +1566,12 @@
   function attachmentPreviews() {
     const root = q(document, SEL.composeRoot);
     if (!root) return [];
-    const previews = [...root.querySelectorAll(ATTACHMENT_PREVIEW)].filter(
-      (el) => !el.closest('mws-message-compose-picker-buttons, mws-picker-wrapper, mat-menu')
-    );
+    const previews = [...root.querySelectorAll(ATTACHMENT_PREVIEW)].filter((el) => {
+      if (el.closest('mws-message-compose-picker-buttons, mws-picker-wrapper, mat-menu')) return false;
+      // An empty, collapsed container is not an attachment.
+      const r = el.getBoundingClientRect();
+      return (r.width > 0 && r.height > 0) || !!el.querySelector('img, video');
+    });
     // Keep only outermost matches so one preview with nested matches counts once.
     return previews.filter((el) => !previews.some((other) => other !== el && other.contains(el)));
   }
@@ -1431,20 +1597,30 @@
     });
   }
 
-  /** Removes the pending attachment at `index`, or all of them when index is null. */
-  async function removeAttachment(id, index) {
-    if (id && currentConversationId() !== id && !(await openConversation(id))) return false;
-    const buttons = attachmentRemoveButtons();
-    const targets = index === null || index === undefined ? buttons.reverse() : [buttons[index]].filter(Boolean);
-    if (!targets.length) {
-      log('info', `removeAttachment: no remove button found (${attachmentCount()} previews)`);
-      return false;
+  /**
+   * Removes every pending attachment from Google's box in conversation `id`.
+   * (Relay removes one file by removing all and attaching the rest again: Google's
+   * previews can't be matched to Relay's list reliably, so never by position.)
+   */
+  async function removeAttachments(id) {
+    if (!(await openConversation(id))) return false;
+    assertShowing(id, 'removing attachments');
+    let buttons = attachmentRemoveButtons();
+    if (!buttons.length) {
+      log('info', `removeAttachments: no remove button found (${attachmentCount()} previews)`);
+      return attachmentCount() === 0;
     }
-    const before = attachmentCount();
-    for (const b of targets) pressButton(b);
-    const removed = await waitFor(() => attachmentCount() < before || attachmentRemoveButtons().length < buttons.length, 1500);
-    log('info', `removeAttachment: ${removed ? 'removed' : 'clicked remove, preview still there'}`);
-    return !!removed;
+    // Press one at a time from the end: Google re-renders the list after each.
+    for (let round = 0; round < 20 && buttons.length; round++) {
+      assertShowing(id, 'removing attachments');
+      pressButton(buttons[buttons.length - 1]);
+      const before = buttons.length;
+      await waitFor(() => attachmentRemoveButtons().length < before, 1000);
+      buttons = attachmentRemoveButtons();
+    }
+    const removed = !!(await waitFor(() => attachmentCount() === 0 && !attachmentRemoveButtons().length, 1500));
+    log('info', `removeAttachments: ${removed ? 'all removed' : 'some previews are still there'}`);
+    return removed;
   }
 
   /**
@@ -1492,7 +1668,8 @@
   }
 
   async function attachFilesNow(id, files) {
-    if (id && !(await openConversation(id))) throw new Error('Could not open the conversation.');
+    if (!id || !(await openConversation(id))) throw new Error('Could not open the conversation.');
+    assertShowing(id, 'attaching');
     const box = await waitFor(() => q(document, SEL.composeInput), 4000);
     if (!box) throw new Error('The message box was not found (Google may have changed its page).');
     const before = attachmentSignature();
@@ -1552,20 +1729,85 @@
     );
   }
 
+  /** Google's suggestions on the new-conversation screen, outermost elements only. */
+  function contactSuggestions() {
+    const all = qa(document, SEL.contactSuggestion).filter(isVisible);
+    return all.filter((el) => !all.some((other) => other !== el && other.contains(el)));
+  }
+  const suggestionLines = (el) =>
+    (el.innerText || el.textContent || '').split('\n').map((l) => normName(l)).filter(Boolean);
+  /** Does this suggestion stand for `recipient` (same number, or exactly that name)? */
+  function suggestionMatches(el, recipient) {
+    const lines = suggestionLines(el);
+    if (/^[\d\s()+\-.]+$/.test(recipient.trim())) {
+      // A number: some line of the suggestion must be that number ("Send to 555…", or a contact's number).
+      return lines.some((l) => samePhoneNumber(l, recipient));
+    }
+    const want = normName(recipient);
+    return lines.some((l) => l === want);
+  }
+
+  /**
+   * Opens (or creates) the conversation with `recipient`, a phone number or a
+   * contact's exact name. Only a suggestion that unmistakably matches is chosen:
+   * if none does, or several different ones do, nothing is created.
+   */
   async function startConversation(recipient) {
+    recipient = (recipient || '').trim();
+    if (!recipient) throw new Error('No recipient.');
     const start = q(document, SEL.startChat);
     if (start) start.click();
     else navigate('/web/conversations/new');
-    const input = await waitFor(() => q(document, SEL.contactInput), 6000);
+    const input = await waitFor(() => !currentConversationId() && q(document, SEL.contactInput), 6000);
     if (!input) throw new Error('Could not open the new conversation screen.');
     input.focus();
     setNativeValue(input, recipient);
     await sleep(700); // let Google's contact search settle
-    const suggestion = await waitFor(() => q(document, SEL.contactSuggestion), 4000);
-    if (suggestion) suggestion.click();
-    else pressEnter(input);
+
+    const pick = () => {
+      if (!sameText(input.value, recipient)) return null;
+      const matching = contactSuggestions().filter((el) => suggestionMatches(el, recipient));
+      return matching.length ? matching : null;
+    };
+    const matching = (await waitFor(pick, 4000)) || [];
+    // Several rows for one number (a "Send to" row and the contact's row) are fine; several names aren't.
+    const isNumber = /^[\d\s()+\-.]+$/.test(recipient);
+    if (!matching.length) {
+      const offered = contactSuggestions().map((el) => suggestionLines(el)[0]).filter(Boolean).slice(0, 5);
+      log('info', `startConversation: no suggestion matched (${offered.length} offered)`);
+      throw new Error(
+        isNumber
+          ? `Google Messages didn’t offer “${recipient}” as a recipient, so no conversation was started.`
+          : `No contact is named exactly “${recipient}”. Type their full name as it appears in Contacts, or their phone number.`
+      );
+    }
+    if (!isNumber && matching.length > 1) {
+      throw new Error(`More than one contact is named “${recipient}”. Type the phone number instead, so the message reaches the right person.`);
+    }
+    const choice = matching[0];
+    const target = choice.matches('button, [role="button"], a') ? choice : choice.querySelector('button, [role="button"], a') || choice;
+    const expectedLines = suggestionLines(choice);
+    target.click();
+
     const id = await waitFor(currentConversationId, 10000);
     if (!id) throw new Error(`Could not start a conversation with “${recipient}”.`);
+    // The conversation Google opened must be the one asked for.
+    await waitFor(() => q(document, SEL.threadHeader), 3000);
+    const header = normName(headerName());
+    const known = matching.flatMap(suggestionLines);
+    const headerIsNumber = /^[\d\s()+\-.]+$/.test(header);
+    const confirmed =
+      !header ||
+      known.includes(header) ||
+      expectedLines.some((l) => samePhoneNumber(l, header)) ||
+      (isNumber
+        ? // A number Google files under a contact's name shows the name; a number must match.
+          (headerIsNumber ? samePhoneNumber(header, recipient) : true)
+        : header === normName(recipient));
+    if (!confirmed) {
+      log('error', 'startConversation: the conversation Google opened does not match the recipient');
+      throw new Error(`Google Messages opened a different conversation than “${recipient}”, so nothing was sent.`);
+    }
     schedule();
     return id;
   }
@@ -1581,22 +1823,53 @@
   // Google calls it "Move to trash" (its attribute is data-e2e-conversation-delete); items may
   // also carry an icon name in their text, so match anywhere.
   const DELETE_WORD = /delete|trash/i;
-  const overlayRoot = () => document.querySelector('.cdk-overlay-container') || document.body;
+  const overlayContainer = () => document.querySelector('.cdk-overlay-container');
+  /** Material menus open right now (they live in Google's overlay container). */
+  function openMenuPanels() {
+    const overlay = overlayContainer();
+    if (!overlay) return [];
+    const panels = [...overlay.querySelectorAll('.mat-mdc-menu-panel, [role="menu"]')].filter(isVisible);
+    return panels.filter((el) => !panels.some((other) => other !== el && other.contains(el)));
+  }
+  const openDialogs = () => {
+    const overlay = overlayContainer();
+    return overlay ? [...overlay.querySelectorAll('mat-dialog-container, [role="dialog"], [role="alertdialog"]')].filter(isVisible) : [];
+  };
 
-  const deleteMenuItem = () =>
-    overlayRoot().querySelector('[data-e2e-conversation-delete]') ||
-    [...overlayRoot().querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, .mat-mdc-menu-panel button')].find(
-      (el) => DELETE_WORD.test(textOfControl(el)) && !el.closest('mat-dialog-container, [role="dialog"], [role="alertdialog"]')
-    ) ||
-    null;
-  // The confirmation, if Google asks for one: a dialog button that is not Cancel.
+  /** One delete in progress: which conversation, its ⋮ button, and how far it got. */
+  let deleteState = null;
+
+  /** The menu our own ⋮ press opened: the one its aria-controls names, else the only one open. */
+  function deleteMenuPanel() {
+    if (!deleteState || !deleteState.opener) return null;
+    const controls = deleteState.opener.getAttribute('aria-controls');
+    if (controls) {
+      const el = document.getElementById(controls);
+      return el && isVisible(el) ? el : null;
+    }
+    const panels = openMenuPanels();
+    return panels.length === 1 ? panels[0] : null;
+  }
+
+  const deleteMenuItem = () => {
+    const panel = deleteMenuPanel();
+    if (!panel) return null;
+    return (
+      panel.querySelector('[data-e2e-conversation-delete]') ||
+      [...panel.querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, button')].find((el) => DELETE_WORD.test(textOfControl(el))) ||
+      null
+    );
+  };
+  // The confirmation, if Google asks for one: a button in the dialog that appeared after we chose Delete.
   const deleteConfirmButton = () => {
-    const buttons = [...overlayRoot().querySelectorAll('mat-dialog-container button, [role="dialog"] button, [role="alertdialog"] button')];
-    const usable = buttons.filter((el) => !/cancel|keep|no\b|close/i.test(textOfControl(el)));
+    const dialogs = openDialogs();
+    if (dialogs.length !== 1) return null;
+    const usable = [...dialogs[0].querySelectorAll('button')].filter((el) => !/cancel|keep|no\b|close/i.test(textOfControl(el)));
     return usable.find((el) => DELETE_WORD.test(textOfControl(el))) || usable.find((el) => /confirm|yes|ok|move/i.test(textOfControl(el))) || null;
   };
 
   async function deletePrepare(id) {
+    deleteState = null;
     const item = conversationItemOf(id);
     if (!item) throw new Error('That conversation is not in Google’s list.');
     item.scrollIntoView({ block: 'nearest' });
@@ -1606,8 +1879,13 @@
 
   /** Finds the item's ⋮ button (after the native hover) and opens its menu. */
   async function deleteOpen(id) {
+    deleteState = null;
     const item = conversationItemOf(id);
     if (!item) throw new Error('That conversation is not in Google’s list.');
+    // A menu or dialog left open could belong to another conversation: close it first, or stop.
+    if (!(await closeStaleMenus()) || openDialogs().length) {
+      throw new Error('Another menu or dialog is open in Google Messages. Close it with View ▸ Show Google Messages Web, then try again. Nothing was deleted.');
+    }
     const find = () => [...item.querySelectorAll('button, [role="button"]')].find((b) => MENU_BUTTON.test(textOfControl(b))) || null;
     let opener = await waitFor(find, 900);
     if (!opener) {
@@ -1621,64 +1899,76 @@
         'error',
         `delete: no menu button on the conversation. buttons: ${[...item.querySelectorAll('button, [role="button"]')].map((b) => `${b.localName}[${textOfControl(b).slice(0, 40)}]`).join(' ; ')} | ${outline(item, 0, 5).join(' / ').slice(0, 900)}`
       );
-      return { opener: null, point: center(item) };
+      return { found: false, opener: null, point: center(item) };
     }
     const rect = opener.getBoundingClientRect();
     log('info', `delete: pressing ${describeNode(opener)} at ${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`);
-    deleteOpener = opener;
+    deleteState = { id, opener, itemPressed: false };
     pressButton(opener);
     const menuOpen = !!(await waitFor(deleteMenuItem, 1000));
     const expanded = opener.getAttribute('aria-expanded') === 'true';
     log('info', `delete: after the scripted press menuOpen=${menuOpen} aria-expanded=${expanded}`);
     if (expanded && !menuOpen) {
-      const overlay = document.querySelector('.cdk-overlay-container');
+      const overlay = overlayContainer();
       log(
         'info',
-        `delete: menu is expanded but has no Delete yet; controls: ${overlay ? [...overlay.querySelectorAll('button, [role="menuitem"]')].map((b) => textOfControl(b).slice(0, 30)).join(' | ') : 'none'}; ` +
-          `overlay: ${overlay ? outline(overlay, 0, 6, [], true).join(' / ').slice(0, 1000) : 'none'}`
+        `delete: menu is expanded but has no Delete yet; panels open: ${openMenuPanels().length}; controls: ${overlay ? [...overlay.querySelectorAll('button, [role="menuitem"]')].map((b) => textOfControl(b).slice(0, 30)).join(' | ') : 'none'}`
       );
     }
-    return { opener: center(opener), menuOpen: menuOpen || expanded };
+    // Only a visible, unobstructed ⋮ is ever clicked for real (Google keeps it 0×0 until hovered).
+    return { found: true, opener: clickPoint(opener), menuOpen: menuOpen || expanded };
   }
 
-  let deleteOpener = null;
   // Open if Google's menu says so (never click the ⋮ again then: that would close it).
-  const deleteMenuOpen = () => !!deleteMenuItem() || (!!deleteOpener && deleteOpener.getAttribute('aria-expanded') === 'true');
+  const deleteMenuOpen = () =>
+    !!deleteMenuItem() || (!!deleteState && deleteState.opener.getAttribute('aria-expanded') === 'true');
   /** Focuses the ⋮ button so a real Return key (trusted, so Google honours it) opens its menu. */
   function deleteFocusOpener() {
-    if (!deleteOpener) return false;
-    deleteOpener.focus({ preventScroll: true });
-    return document.activeElement === deleteOpener;
+    if (!deleteState || !deleteState.opener.isConnected) return false;
+    deleteState.opener.focus({ preventScroll: true });
+    return document.activeElement === deleteState.opener;
   }
 
-  /** Picks Delete in the menu and confirms the dialog. Safe to call again after a native click. */
+  /**
+   * Picks Delete in the menu our ⋮ press opened and confirms the dialog that follows.
+   * Safe to call again after a native click: it never presses anything belonging to
+   * another conversation, and confirms only a dialog that appeared after Delete was chosen.
+   */
   async function deleteChoose(id) {
-    let confirmButton = deleteConfirmButton();
-    if (!confirmButton) {
+    const st = deleteState;
+    if (!st || st.id !== id) throw new Error('Relay lost track of which conversation to delete, so nothing was deleted.');
+    const gone = () => !conversationItemOf(id);
+    if (!st.itemPressed) {
       const menuItem = await waitFor(deleteMenuItem, 1500);
       if (!menuItem) {
-        const overlay = document.querySelector('.cdk-overlay-container');
+        const overlay = overlayContainer();
         log(
           'error',
-          `delete: no Delete in the menu. opener aria-expanded=${deleteOpener && deleteOpener.getAttribute('aria-expanded')} connected=${!!deleteOpener && deleteOpener.isConnected} | ` +
-            `controls: ${overlay ? [...overlay.querySelectorAll('button, [role="menuitem"]')].map((b) => textOfControl(b).slice(0, 30)).join(' | ') : 'none'} | ` +
-            `overlay: ${overlay ? outline(overlay, 0, 5, [], true).join(' / ').slice(0, 900) : 'none'}`
+          `delete: no Delete in the menu. opener aria-expanded=${st.opener.getAttribute('aria-expanded')} connected=${st.opener.isConnected} panels=${openMenuPanels().length} | ` +
+            `controls: ${overlay ? [...overlay.querySelectorAll('button, [role="menuitem"]')].map((b) => textOfControl(b).slice(0, 30)).join(' | ') : 'none'}`
         );
         throw new Error('Google’s menu has no Delete option for this conversation. Use View ▸ Show Google Messages Web.');
       }
+      if (gone()) throw new Error('The conversation left Google’s list before Relay could delete it. Nothing was deleted.');
+      st.itemPressed = true;
       pressButton(menuItem);
-      // Google may ask to confirm, or may just do it.
-      const next = await waitFor(() => (!conversationItemOf(id) ? 'gone' : deleteConfirmButton()), 2500);
-      if (next === 'gone') return { done: true };
-      if (!next) return { done: false, stage: 'menu', option: center(menuItem) };
-      confirmButton = next;
+    }
+    // Google may ask to confirm, or may just do it.
+    const next = await waitFor(() => (gone() ? 'gone' : deleteConfirmButton()), 2500);
+    if (next === 'gone') return { done: true };
+    if (!next) {
+      // The scripted press was ignored: hand back the menu item (still ours) for a real click.
+      const menuItem = deleteMenuItem();
+      const point = menuItem && clickPoint(menuItem);
+      return point ? { done: false, stage: 'menu', option: point } : { done: false };
     }
     log('info', 'delete: confirming');
-    pressButton(confirmButton);
-    if (await waitFor(() => !conversationItemOf(id), 2500)) return { done: true };
+    pressButton(next);
+    if (await waitFor(gone, 2500)) return { done: true };
     const again = deleteConfirmButton();
-    if (again) return { done: false, stage: 'confirm', option: center(again) };
-    return { done: !conversationItemOf(id) };
+    const point = again && clickPoint(again);
+    if (point) return { done: false, stage: 'confirm', option: point };
+    return { done: gone() };
   }
 
   async function fetchImage(src) {
@@ -1740,7 +2030,7 @@
     sendState,
     closeConversation,
     attachFiles: command('attachFiles', ['fileInput'], attachFiles),
-    removeAttachment,
+    removeAttachments: command('removeAttachments', ['composeRoot'], removeAttachments),
     reactToMessage: command('reactToMessage', ['messageWrapper'], reactToMessage),
     reactPrepare: command('reactPrepare', ['messageWrapper'], reactPrepare),
     reactOpen: command('reactOpen', ['messageWrapper'], reactOpen),
