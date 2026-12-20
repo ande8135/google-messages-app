@@ -36,7 +36,7 @@ struct SidebarView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("This deletes it from Google Messages, including on your phone. It can’t be undone.")
+            Text("Google Messages moves it to its trash and takes it out of your conversation list.")
         }
         .listStyle(.sidebar)
         // A legacy (always-shown) scroller widens the list past the sidebar's toolbar

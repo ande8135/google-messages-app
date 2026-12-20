@@ -269,6 +269,18 @@ test('deletes a conversation through the ⋮ menu and confirmation', async () =>
   await page.close();
 });
 
+test('deleting also works when Google does not ask to confirm', async () => {
+  await load(undefined, () => {
+    window.__fixtureNoConfirm = true;
+  });
+  await settle();
+  await page.evaluate(() => window.__relay.deletePrepare('202'));
+  await page.evaluate(() => window.__relay.deleteOpen('202'));
+  const result = await page.evaluate(() => window.__relay.deleteChoose('202'));
+  assert.equal(result.done, true);
+  await page.close();
+});
+
 test('attaches a file sent in pieces', async () => {
   await load();
   const whole = Buffer.from('hello, chunked world');

@@ -1578,18 +1578,23 @@
   const textOfControl = (el) =>
     `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.textContent || ''}`.replace(/\s+/g, ' ').trim();
   const MENU_BUTTON = /more|option|menu|action/i;
-  // Google's items carry an icon ligature in their text ("deleteDelete"), so match anywhere.
-  const DELETE_WORD = /delete/i;
+  // Google calls it "Move to trash" (its attribute is data-e2e-conversation-delete); items may
+  // also carry an icon name in their text, so match anywhere.
+  const DELETE_WORD = /delete|trash/i;
   const overlayRoot = () => document.querySelector('.cdk-overlay-container') || document.body;
 
   const deleteMenuItem = () =>
+    overlayRoot().querySelector('[data-e2e-conversation-delete]') ||
     [...overlayRoot().querySelectorAll('[role="menuitem"], .mat-mdc-menu-item, .mat-mdc-menu-panel button')].find(
       (el) => DELETE_WORD.test(textOfControl(el)) && !el.closest('mat-dialog-container, [role="dialog"], [role="alertdialog"]')
-    ) || null;
-  const deleteConfirmButton = () =>
-    [...overlayRoot().querySelectorAll('mat-dialog-container button, [role="dialog"] button, [role="alertdialog"] button')].find(
-      (el) => DELETE_WORD.test(textOfControl(el)) && !/cancel/i.test(textOfControl(el))
-    ) || null;
+    ) ||
+    null;
+  // The confirmation, if Google asks for one: a dialog button that is not Cancel.
+  const deleteConfirmButton = () => {
+    const buttons = [...overlayRoot().querySelectorAll('mat-dialog-container button, [role="dialog"] button, [role="alertdialog"] button')];
+    const usable = buttons.filter((el) => !/cancel|keep|no\b|close/i.test(textOfControl(el)));
+    return usable.find((el) => DELETE_WORD.test(textOfControl(el))) || usable.find((el) => /confirm|yes|ok|move/i.test(textOfControl(el))) || null;
+  };
 
   async function deletePrepare(id) {
     const item = conversationItemOf(id);
@@ -1662,8 +1667,11 @@
         throw new Error('Google’s menu has no Delete option for this conversation. Use View ▸ Show Google Messages Web.');
       }
       pressButton(menuItem);
-      confirmButton = await waitFor(deleteConfirmButton, 1500);
-      if (!confirmButton) return { done: false, stage: 'menu', option: center(menuItem) };
+      // Google may ask to confirm, or may just do it.
+      const next = await waitFor(() => (!conversationItemOf(id) ? 'gone' : deleteConfirmButton()), 2500);
+      if (next === 'gone') return { done: true };
+      if (!next) return { done: false, stage: 'menu', option: center(menuItem) };
+      confirmButton = next;
     }
     log('info', 'delete: confirming');
     pressButton(confirmButton);

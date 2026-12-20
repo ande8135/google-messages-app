@@ -220,9 +220,8 @@ final class MessagesBridge: NSObject {
         }
     }
 
-    /// Deletes a conversation (from Google Messages, and so from your phone) with
-    /// Google's own ⋮ menu: hover for real so the menu button exists, open the
-    /// menu, choose Delete and confirm. Real clicks are the fallback for each step.
+    /// Deletes a conversation with Google's own ⋮ menu (its "Move to trash"): hover
+    /// for real so the menu button exists, open the menu, choose it and confirm if asked. Real clicks are the fallback for each step.
     func deleteConversation(_ conversationID: String) async throws {
         let window = hostWindow()
         func point(_ value: Any?) -> CGPoint? {
