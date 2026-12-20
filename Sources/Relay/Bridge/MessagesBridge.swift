@@ -252,9 +252,28 @@ final class MessagesBridge: NSObject {
             throw BridgeError.action("Google Messages didn’t show a menu for this conversation. Use View ▸ Show Google Messages Web. Details are in Help ▸ Show Log File.")
         }
         if (opened?["menuOpen"] as? Bool) != true {
-            Log.info("delete: scripted click did not open the menu; clicking for real", category: "bridge")
-            moveMouse(toPagePoint: opener, in: window)
-            click(atPagePoint: opener, in: window)
+            func menuIsOpen() async -> Bool {
+                (try? await call("deleteMenuOpen", "deleteMenuOpen()", logFailures: false)) as? Bool ?? false
+            }
+            // The scripted press may just be slow; a second click would close the menu again.
+            try? await Task.sleep(for: .milliseconds(400))
+            if !(await menuIsOpen()) {
+                Log.info("delete: scripted click did not open the menu; clicking for real", category: "bridge")
+                moveMouse(toPagePoint: opener, in: window)
+                click(atPagePoint: opener, in: window)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            if !(await menuIsOpen()) {
+                // Last resort: focus the button and press a real Return key.
+                Log.info("delete: real click did not open the menu; trying the keyboard", category: "bridge")
+                let previousResponder = window.firstResponder
+                window.makeFirstResponder(webView)
+                if (try? await call("deleteFocusOpener", "deleteFocusOpener()", logFailures: false)) as? Bool == true {
+                    pressReturn(in: window)
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+                window.makeFirstResponder(previousResponder)
+            }
         }
 
         var step = try await call("deleteChoose", "deleteChoose(id)", ["id": conversationID]) as? [String: Any]

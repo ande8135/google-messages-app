@@ -1617,10 +1617,22 @@
       );
       return { opener: null, point: center(item) };
     }
-    log('info', `delete: pressing ${describeNode(opener)}`);
+    const rect = opener.getBoundingClientRect();
+    log('info', `delete: pressing ${describeNode(opener)} at ${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`);
+    deleteOpener = opener;
     pressButton(opener);
     const menuOpen = !!(await waitFor(deleteMenuItem, 1000));
+    log('info', `delete: after the scripted press menuOpen=${menuOpen} aria-expanded=${opener.getAttribute('aria-expanded')}`);
     return { opener: center(opener), menuOpen };
+  }
+
+  let deleteOpener = null;
+  const deleteMenuOpen = () => !!deleteMenuItem();
+  /** Focuses the ⋮ button so a real Return key (trusted, so Google honours it) opens its menu. */
+  function deleteFocusOpener() {
+    if (!deleteOpener) return false;
+    deleteOpener.focus({ preventScroll: true });
+    return document.activeElement === deleteOpener;
   }
 
   /** Picks Delete in the menu and confirms the dialog. Safe to call again after a native click. */
@@ -1630,7 +1642,11 @@
       const menuItem = await waitFor(deleteMenuItem, 1500);
       if (!menuItem) {
         const overlay = document.querySelector('.cdk-overlay-container');
-        log('error', `delete: no Delete in the menu. overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 900) : 'none'}`);
+        log(
+          'error',
+          `delete: no Delete in the menu. opener aria-expanded=${deleteOpener && deleteOpener.getAttribute('aria-expanded')} connected=${!!deleteOpener && deleteOpener.isConnected} | ` +
+            `overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 900) : 'none'}`
+        );
         throw new Error('Google’s menu has no Delete option for this conversation. Use View ▸ Show Google Messages Web.');
       }
       pressButton(menuItem);
@@ -1720,6 +1736,8 @@
     deletePrepare,
     deleteOpen,
     deleteChoose,
+    deleteMenuOpen,
+    deleteFocusOpener,
   };
 
   log('info', `bridge loaded on ${location.pathname} (phase=${phase()})`);
