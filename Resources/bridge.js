@@ -291,7 +291,11 @@
 
       const snippetEl = q(item, SEL.conversationSnippet);
       const snippet = textOf(snippetEl);
-      const img = q(item, SEL.avatarImg);
+      // The contact photo, never an emoji picture from the message preview.
+      const snippetSelector = SEL.conversationSnippet.join(',');
+      const img = qa(item, SEL.avatarImg).find(
+        (i) => !i.closest(snippetSelector) && !/\/emoji|emoji\//i.test(i.getAttribute('src') || '')
+      );
       const src = img && img.getAttribute('src');
       items.push({ snippetEl, nameEl: q(item, SEL.conversationName) });
 

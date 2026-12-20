@@ -126,6 +126,26 @@ struct MessageListView: View {
                 .padding(.vertical, 12)
                 .animation(.easeOut(duration: 0.2), value: typing)
             }
+            .overlay(alignment: .bottomTrailing) {
+                if isSettled, !isNearBottom, !messagesFitOnScreen {
+                    Button {
+                        jumpToBottom(proxy)
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 32, height: 32)
+                            .background(.regularMaterial, in: Circle())
+                            .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor)))
+                            .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Jump to the latest message")
+                    .accessibilityLabel("Jump to the latest message")
+                    .padding(14)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: isNearBottom)
             .coordinateSpace(name: Self.space)
             .background(GeometryReader { geo in
                 Color.clear.preference(key: ThreadViewportKey.self, value: geo.size.height)
@@ -175,6 +195,20 @@ struct MessageListView: View {
                 guard anchorBeforeOlder != nil else { return }
                 try? await Task.sleep(for: .seconds(3))
                 anchorBeforeOlder = nil
+            }
+        }
+    }
+
+    /// In a lazy list the end may be far away and its height only estimated, so
+    /// scroll in steps until it has been reached.
+    private func jumpToBottom(_ proxy: ScrollViewProxy) {
+        isNearBottom = true
+        Task {
+            for delay in [0, 60, 150, 300] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                withAnimation(delay == 0 ? .easeOut(duration: 0.25) : nil) {
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
             }
         }
     }

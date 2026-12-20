@@ -387,6 +387,21 @@ test('closeConversation leaves the open conversation so new messages stay unread
   await page.close();
 });
 
+test('an emoji picture in the message preview is not taken as the contact photo', async () => {
+  await load();
+  await page.evaluate(() => {
+    const item = document.querySelectorAll('mws-conversation-list-item')[0];
+    item.querySelector('mws-avatar img').remove();
+    item.querySelector('mws-conversation-snippet').insertAdjacentHTML(
+      'beforeend',
+      '<img src="https://fonts.gstatic.com/s/e/notoemoji/latest/1f602/512.png">'
+    );
+  });
+  await settle();
+  assert.equal(latest('conversations')[0].avatarURL, null);
+  await page.close();
+});
+
 test('thread is not read in the background and comes back when watched again', async () => {
   await load();
   await page.evaluate(() => window.__relay.openConversation('202'));
