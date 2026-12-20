@@ -39,7 +39,7 @@
     conversationName: ['[data-e2e-conversation-name]', 'h2.name', '.name', 'h3'],
     conversationSnippet: ['[data-e2e-conversation-snippet]', 'mws-conversation-snippet', '.snippet-text', '.snippet'],
     conversationTime: ['[data-e2e-conversation-timestamp]', 'mws-relative-timestamp', '.timestamp'],
-    avatarImg: ['mws-avatar img', 'img.avatar', 'img'],
+    avatarImg: ['mws-conversation-avatar img', 'mws-avatar img', 'mws-group-avatar img', 'img.avatar', 'img'],
     avatar: ['mws-avatar', '.avatar'],
     messageWrapper: ['mws-message-wrapper', '[data-e2e-message-wrapper]'],
     separator: ['mws-tombstone-message-wrapper', 'mws-message-separator', '[data-e2e-tombstone]'],
@@ -48,19 +48,23 @@
     messageStatus: ['mws-message-status', '[data-e2e-message-status]', '.msg-status'],
     messageSender: ['[data-e2e-message-sender]', '.sender-name'],
     messageTime: ['[data-e2e-message-timestamp]', 'mws-relative-timestamp'],
-    threadHeader: ['mws-conversation-header', '[data-e2e-conversation-header]'],
+    threadHeader: ['[data-e2e-conversation-header]', 'mw-conversation-header', 'mws-conversation-header'],
     threadTitle: ['[data-e2e-conversation-name]', 'h2', '.title', 'h1'],
+    // Live page: <div contenteditable data-e2e-message-input-box> inside mws-autosize-textarea.
     composeInput: [
-      'mws-message-compose textarea',
-      'textarea[data-e2e-message-input-box]',
+      '[data-e2e-message-input-box]',
       'mws-message-compose [contenteditable="true"]',
+      'mws-message-compose [contenteditable]',
+      'mws-message-compose textarea',
       'textarea.input',
     ],
     sendButton: [
-      'mws-message-send-button button',
       'button[data-e2e-send-text-button]',
+      'mws-message-send-button button',
       'mws-message-compose button[aria-label^="Send" i]',
     ],
+    composeRoot: ['mws-message-compose', '[data-e2e-message-input]'],
+    pickerButton: ['mws-message-compose button[data-e2e-picker-button]', 'mws-message-compose-picker-buttons button'],
     fileInput: ['mws-message-compose input[type="file"]', 'input[type="file"]'],
     qrCode: ['mw-qr-code', 'mws-qr-code', 'mw-authentication', '[data-e2e-qr-code]'],
     startChat: ['a[href$="/conversations/new"]', '[data-e2e-start-button]'],
@@ -312,6 +316,11 @@
         },
         selectors: selectorReport(),
         composeOutline: composeRoot ? outline(composeRoot) : 'compose area not found',
+        composeButtons: composeRoot
+          ? [...composeRoot.querySelectorAll('button')].map(
+              (b) => `${b.getAttribute('aria-label') || '?'}${isEnabled(b) ? '' : ' (disabled)'}`
+            )
+          : [],
         customElements: [...new Set([...document.querySelectorAll('*')].map((e) => e.tagName.toLowerCase()))]
           .filter((t) => t.includes('-'))
           .sort(),
@@ -353,18 +362,54 @@
     return null;
   }
 
-  function setNativeValue(el, value) {
-    if (el.isContentEditable) {
-      el.focus();
-      document.execCommand('selectAll', false);
+  /** Current text of the composer (a contenteditable div or a textarea). */
+  const composerText = (el) => clean(el ? (el.isContentEditable ? el.innerText : el.value) : '');
+
+  /**
+   * Types into a contenteditable box. execCommand only works while the page has
+   * keyboard focus, which Relay's hidden web view usually doesn't, so fall back to
+   * writing the DOM and firing the input events a real keystroke would.
+   */
+  function setEditableText(el, value) {
+    try {
+      el.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
       document.execCommand('insertText', false, value);
-      return;
-    }
+    } catch (_) {}
+    if (composerText(el) === clean(value)) return 'execCommand';
+
+    const init = { inputType: 'insertText', data: value, bubbles: true, cancelable: true };
+    const notCanceled = el.dispatchEvent(new InputEvent('beforeinput', init));
+    if (!notCanceled && composerText(el) === clean(value)) return 'beforeinput';
+    el.textContent = value;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: value, bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { key: value.slice(-1), bubbles: true }));
+    return 'dom';
+  }
+
+  function setNativeValue(el, value) {
+    if (el.isContentEditable) return setEditableText(el, value);
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    return 'value';
   }
+
+  const isEnabled = (b) =>
+    !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.classList.contains('mat-mdc-button-disabled');
+  const enabledSendButton = () => qa(document, SEL.sendButton).find(isEnabled) || null;
+  const outgoingCount = () => document.querySelectorAll('[is-outgoing="true"]').length;
 
   function pressEnter(el) {
     for (const type of ['keydown', 'keypress', 'keyup']) {
@@ -395,36 +440,40 @@
     const input = await waitFor(() => q(document, SEL.composeInput), 5000);
     if (!input) throw new Error('The message box was not found (Google may have changed its page).');
     if (body) {
-      input.focus();
-      setNativeValue(input, body);
+      const method = setNativeValue(input, body);
+      const typed = await waitFor(() => composerText(input).length > 0, 1000);
+      log('debug', `sendMessage: typed via ${method}, composer has ${composerText(input).length} chars`);
+      if (!typed) throw new Error('Could not type into the Google Messages message box.');
     }
-    const button = await waitFor(() => {
-      const b = q(document, SEL.sendButton);
-      return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' ? b : null;
-    }, 3000);
+    const hadText = composerText(input).length > 0;
+    const outgoingBefore = outgoingCount();
+
+    const button = await waitFor(enabledSendButton, 3000);
     if (button) {
       button.click();
     } else {
-      log('info', 'sendMessage: no enabled send button found, pressing Enter instead');
+      log('info', 'sendMessage: Send button stayed disabled, pressing Enter instead');
       pressEnter(input);
     }
-    const cleared = await waitFor(() => !clean(input.value ?? input.textContent), 4000);
-    if (!cleared) {
+
+    // Success = the composer emptied after holding text, or a new outgoing bubble appeared.
+    const sent = await waitFor(
+      () => (hadText && !composerText(input)) || outgoingCount() > outgoingBefore,
+      5000
+    );
+    if (!sent) {
       throw new Error(
         button
-          ? 'Clicked Send, but Google Messages kept the text in the message box.'
-          : 'The Send button was not found, and pressing Enter did not send the message.'
+          ? 'Clicked Send, but Google Messages did not send the message.'
+          : 'Google Messages kept the Send button disabled, so the message was not sent.'
       );
     }
-    log('info', 'sendMessage: sent');
+    log('info', `sendMessage: sent (${button ? 'button' : 'enter'})`);
     schedule();
     return true;
   }
 
-  async function attachFiles(id, files) {
-    if (id && !(await openConversation(id))) throw new Error('Could not open the conversation.');
-    const input = await waitFor(() => q(document, SEL.fileInput), 4000);
-    if (!input) throw new Error('Attachments are not available in this conversation.');
+  function makeDataTransfer(files) {
     const dt = new DataTransfer();
     for (const f of files) {
       const bin = atob(f.base64);
@@ -432,9 +481,107 @@
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       dt.items.add(new File([bytes], f.name, { type: f.type || 'application/octet-stream' }));
     }
-    input.files = dt.files;
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
+    return dt;
+  }
+
+  /** Something in the composer that looks like an attachment preview. */
+  function attachmentSignature() {
+    const root = q(document, SEL.composeRoot);
+    if (!root) return '';
+    const previews = root.querySelectorAll(
+      'img[src^="blob:"], img[src^="data:"], video, mws-image, [data-e2e-attachment], [class*="attachment"], [class*="media-preview"]'
+    ).length;
+    return `${previews}|${root.querySelectorAll('*').length}|${enabledSendButton() ? 1 : 0}`;
+  }
+
+  /**
+   * Google creates its <input type=file> only when the attach button is clicked and
+   * then calls input.click(). Capture that input instead of opening a file dialog.
+   */
+  function captureFileInput(trigger, timeout = 1500) {
+    return new Promise((resolve) => {
+      const originalClick = HTMLInputElement.prototype.click;
+      const originalPicker = HTMLInputElement.prototype.showPicker;
+      let done = false;
+      const finish = (el) => {
+        if (done) return;
+        done = true;
+        HTMLInputElement.prototype.click = originalClick;
+        if (originalPicker) HTMLInputElement.prototype.showPicker = originalPicker;
+        resolve(el || null);
+      };
+      const intercept = function (original) {
+        return function () {
+          if (this.type === 'file') return finish(this);
+          return original && original.apply(this, arguments);
+        };
+      };
+      HTMLInputElement.prototype.click = intercept(originalClick);
+      if (originalPicker) HTMLInputElement.prototype.showPicker = intercept(originalPicker);
+      try {
+        trigger();
+      } catch (_) {}
+      setTimeout(() => finish(q(document, SEL.fileInput)), timeout);
+    });
+  }
+
+  const ATTACH_LABEL = /attach|file|media|photo|image|gallery|upload|picture/i;
+
+  async function attachFiles(id, files) {
+    if (id && !(await openConversation(id))) throw new Error('Could not open the conversation.');
+    const box = await waitFor(() => q(document, SEL.composeInput), 4000);
+    if (!box) throw new Error('The message box was not found (Google may have changed its page).');
+    const before = attachmentSignature();
+    const changed = () => waitFor(() => attachmentSignature() !== before, 2000);
+    const feedInput = (input) => {
+      input.files = makeDataTransfer(files).files;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    // 1. A file input that already exists.
+    const existing = q(document, SEL.fileInput);
+    if (existing) {
+      feedInput(existing);
+      if (await changed()) return log('info', 'attachFiles: via existing file input'), true;
+    }
+
+    // 2. Paste into the message box (Google Messages accepts pasted images).
+    try {
+      box.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: makeDataTransfer(files), bubbles: true, cancelable: true })
+      );
+      if (await changed()) return log('info', 'attachFiles: via paste'), true;
+    } catch (e) {
+      log('debug', `attachFiles: paste unavailable (${e.message})`);
+    }
+
+    // 3. Drop onto the composer.
+    try {
+      const target = q(document, SEL.composeRoot) || box;
+      const dt = makeDataTransfer(files);
+      for (const type of ['dragenter', 'dragover', 'drop']) {
+        target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }
+      if (await changed()) return log('info', 'attachFiles: via drop'), true;
+    } catch (e) {
+      log('debug', `attachFiles: drop unavailable (${e.message})`);
+    }
+
+    // 4. Click the attach button and capture the file input it creates.
+    const buttons = qa(document, SEL.pickerButton);
+    const labels = buttons.map((b) => b.getAttribute('aria-label') || '?');
+    const attachButton = buttons.find((b) => ATTACH_LABEL.test(b.getAttribute('aria-label') || ''));
+    if (attachButton) {
+      const input = await captureFileInput(() => attachButton.click());
+      if (input) {
+        feedInput(input);
+        if (await changed()) return log('info', 'attachFiles: via attach button'), true;
+      }
+    }
+    throw new Error(
+      `Could not attach the file. Try View ▸ Show Google Messages Web. (compose buttons: ${labels.join(', ') || 'none'})`
+    );
   }
 
   async function startConversation(recipient) {

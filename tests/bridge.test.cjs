@@ -18,8 +18,9 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-async function load(url = 'https://messages.google.com/web/conversations') {
+async function load(url = 'https://messages.google.com/web/conversations', init = () => {}) {
   page = await browser.newPage();
+  await page.addInitScript(init);
   events = [];
   await page.exposeFunction('__post', (s) => events.push(JSON.parse(s)));
   await page.addInitScript(() => {
@@ -100,11 +101,12 @@ test('detects incoming messages as unread list changes', async () => {
   await page.close();
 });
 
-test('attaches files via the hidden file input', async () => {
+test('attaches files by pasting into the composer', async () => {
   await load();
   const b64 = Buffer.from('hello').toString('base64');
   await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'a.txt', type: 'text/plain', base64: b }]), b64);
   assert.deepEqual(await page.evaluate(() => window.__attached), ['a.txt:text/plain:5']);
+  assert.ok(events.some((e) => e.type === 'log' && /via paste/.test(e.payload.message)));
   await page.evaluate(() => window.__relay.sendMessage('101', ''));
   await settle();
   assert.equal(latest('thread').messages.at(-1).text, '[attachment]');
@@ -156,6 +158,42 @@ test('logs command failures with selector details', async () => {
   await page.close();
 });
 
+test('types into the composer when the page has no keyboard focus (execCommand does nothing)', async () => {
+  // Relay's hidden WKWebView isn't focused, so execCommand('insertText') is a no-op there.
+  await load(undefined, () => {
+    document.execCommand = () => false;
+  });
+  await page.evaluate(() => window.__relay.sendMessage('101', 'Unfocused send'));
+  await settle();
+  const last = latest('thread').messages.at(-1);
+  assert.equal(last.text, 'Unfocused send');
+  assert.equal(last.outgoing, true);
+  assert.ok(events.some((e) => e.type === 'log' && /typed via dom/.test(e.payload.message)));
+  await page.close();
+});
+
+test('reports failure instead of success when nothing gets typed', async () => {
+  await load(undefined, () => {
+    document.execCommand = () => false;
+    // Simulate a composer that ignores every way of setting text.
+    Object.defineProperty(Node.prototype, 'textContent', { set() {}, get() { return ''; }, configurable: true });
+  });
+  const err = await page.evaluate(() => window.__relay.sendMessage('101', 'nope').then(() => null, (e) => e.message));
+  assert.match(err || '', /Could not type into/);
+  await page.close();
+});
+
+test('attaches through the on-demand file input when paste is not supported', async () => {
+  await load(undefined, () => {
+    window.__fixtureAcceptsPaste = false;
+  });
+  const b64 = Buffer.from('img').toString('base64');
+  await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'p.png', type: 'image/png', base64: b }]), b64);
+  assert.deepEqual(await page.evaluate(() => window.__attached), ['p.png:image/png:3']);
+  assert.ok(events.some((e) => e.type === 'log' && /via attach button/.test(e.payload.message)));
+  await page.close();
+});
+
 test('diagnose reports selectors and structure without message text', async () => {
   await load();
   await page.evaluate(() => window.__relay.openConversation('101'));
@@ -164,7 +202,8 @@ test('diagnose reports selectors and structure without message text', async () =
   assert.equal(report.counts.conversations, 2);
   assert.ok(report.selectors.composeInput.some((s) => s.endsWith('→ 1')));
   assert.ok(report.customElements.includes('mws-message-compose'));
-  assert.ok(report.composeOutline.some((l) => l.trim().startsWith('textarea.input')));
+  assert.ok(report.composeOutline.some((l) => l.trim().startsWith('div.input') && l.includes('[contenteditable]')));
+  assert.deepEqual(report.composeButtons, ['Emoji', 'Attach files', 'Send SMS (disabled)']);
   assert.ok(!JSON.stringify(report).includes('Lunch tomorrow'), 'must not leak message text');
   await page.close();
 });

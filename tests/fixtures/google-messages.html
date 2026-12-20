@@ -46,23 +46,58 @@
             </mws-message-wrapper>`).join('')}
           <div style="height:400px"></div>
         </div>
-        <mws-message-compose>
-          <textarea class="input"></textarea>
-          <input type="file" multiple>
-          <mws-message-send-button><button disabled>Send</button></mws-message-send-button>
+        <mws-message-compose data-e2e-message-input>
+          <div class="input-area">
+            <mws-message-compose-picker-buttons>
+              <button data-e2e-picker-button aria-label="Emoji">😀</button>
+              <button data-e2e-picker-button aria-label="Attach files">📎</button>
+            </mws-message-compose-picker-buttons>
+            <mws-autosize-textarea class="input">
+              <div class="input is-empty" contenteditable="true" role="textbox" data-e2e-message-input-box></div>
+            </mws-autosize-textarea>
+            <mws-message-send-button class="inline-send-button"><div class="container"></div></mws-message-send-button>
+          </div>
+          <mws-message-send-button class="floating-button"><div class="container"><mw-message-send-button>
+            <button class="send-button mat-mdc-button-disabled" data-e2e-send-text-button aria-label="Send SMS" disabled>Send</button>
+          </mw-message-send-button></div></mws-message-send-button>
+          <div class="previews"></div>
         </mws-message-compose>`;
-      const ta = main.querySelector('textarea');
-      const btn = main.querySelector('button');
-      // Like Angular: the button only enables after an input event.
-      ta.addEventListener('input', () => { btn.disabled = !ta.value.trim(); });
-      main.querySelector('input[type=file]').addEventListener('change', (e) => {
-        window.__attached = [...e.target.files].map((f) => `${f.name}:${f.type}:${f.size}`);
-        btn.disabled = false;
+      const box = main.querySelector('[data-e2e-message-input-box]');
+      const btn = main.querySelector('button[data-e2e-send-text-button]');
+      const previews = main.querySelector('.previews');
+      let pendingFiles = [];
+      const refresh = () => {
+        // Like Google's Angular component: state only updates on input events.
+        const enabled = !!box.innerText.trim() || pendingFiles.length > 0;
+        btn.disabled = !enabled;
+        btn.classList.toggle('mat-mdc-button-disabled', !enabled);
+        box.classList.toggle('is-empty', !box.innerText.trim());
+      };
+      box.addEventListener('input', refresh);
+      const addFiles = (files) => {
+        pendingFiles.push(...files);
+        window.__attached = pendingFiles.map((f) => `${f.name}:${f.type}:${f.size}`);
+        previews.innerHTML = pendingFiles.map(() => '<img src="blob:preview">').join('');
+        refresh();
+      };
+      if (window.__fixtureAcceptsPaste !== false) {
+        box.addEventListener('paste', (e) => {
+          const files = [...(e.clipboardData?.files || [])];
+          if (files.length) { e.preventDefault(); addFiles(files); }
+        });
+      }
+      // The attach button creates a file input on demand and clicks it.
+      main.querySelector('[aria-label="Attach files"]').addEventListener('click', () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.addEventListener('change', () => addFiles([...input.files]));
+        input.click();
       });
       btn.addEventListener('click', () => {
-        c.msgs.push({ id: 'm' + Date.now(), out: true, text: ta.value || '[attachment]' });
-        ta.value = '';
-        btn.disabled = true;
+        if (btn.disabled) return;
+        c.msgs.push({ id: 'm' + Date.now(), out: true, text: box.innerText.trim() || '[attachment]' });
+        box.textContent = '';
+        pendingFiles = [];
         render();
       });
       renderList();
