@@ -9,13 +9,14 @@ struct MessageBubble: View {
 
     var body: some View {
         content
-            .overlay(alignment: message.outgoing ? .topLeading : .topTrailing) {
+            // Badge hangs off the bottom corner opposite the tail.
+            .overlay(alignment: message.outgoing ? .bottomLeading : .bottomTrailing) {
                 if !reactions.isEmpty {
                     ReactionBadge(reactions: reactions, outgoing: message.outgoing)
-                        .offset(x: message.outgoing ? -14 : 14, y: -14)
+                        .offset(x: message.outgoing ? -14 : 14, y: 14)
                 }
             }
-            .padding(.top, reactions.isEmpty ? 0 : 14)
+            .padding(.bottom, reactions.isEmpty ? 0 : 14)
     }
 
     private var content: some View {
@@ -182,7 +183,7 @@ extension Message {
     }
 }
 
-/// iMessage-style tapback bubble on a message's top corner. Hover for who
+/// Reaction bubble on a message's bottom corner. Hover for who
 /// reacted; click for the full list.
 struct ReactionBadge: View {
     let reactions: [Reaction]
