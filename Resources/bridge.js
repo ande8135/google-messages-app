@@ -1578,7 +1578,8 @@
   const textOfControl = (el) =>
     `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.textContent || ''}`.replace(/\s+/g, ' ').trim();
   const MENU_BUTTON = /more|option|menu|action/i;
-  const DELETE_WORD = /^\s*delete\b/i;
+  // Google's items carry an icon ligature in their text ("deleteDelete"), so match anywhere.
+  const DELETE_WORD = /delete/i;
   const overlayRoot = () => document.querySelector('.cdk-overlay-container') || document.body;
 
   const deleteMenuItem = () =>
@@ -1587,7 +1588,7 @@
     ) || null;
   const deleteConfirmButton = () =>
     [...overlayRoot().querySelectorAll('mat-dialog-container button, [role="dialog"] button, [role="alertdialog"] button')].find(
-      (el) => /^\s*delete\s*$/i.test(textOfControl(el))
+      (el) => DELETE_WORD.test(textOfControl(el)) && !/cancel/i.test(textOfControl(el))
     ) || null;
 
   async function deletePrepare(id) {
@@ -1622,12 +1623,22 @@
     deleteOpener = opener;
     pressButton(opener);
     const menuOpen = !!(await waitFor(deleteMenuItem, 1000));
-    log('info', `delete: after the scripted press menuOpen=${menuOpen} aria-expanded=${opener.getAttribute('aria-expanded')}`);
-    return { opener: center(opener), menuOpen };
+    const expanded = opener.getAttribute('aria-expanded') === 'true';
+    log('info', `delete: after the scripted press menuOpen=${menuOpen} aria-expanded=${expanded}`);
+    if (expanded && !menuOpen) {
+      const overlay = document.querySelector('.cdk-overlay-container');
+      log(
+        'info',
+        `delete: menu is expanded but has no Delete yet; controls: ${overlay ? [...overlay.querySelectorAll('button, [role="menuitem"]')].map((b) => textOfControl(b).slice(0, 30)).join(' | ') : 'none'}; ` +
+          `overlay: ${overlay ? outline(overlay, 0, 6, [], true).join(' / ').slice(0, 1000) : 'none'}`
+      );
+    }
+    return { opener: center(opener), menuOpen: menuOpen || expanded };
   }
 
   let deleteOpener = null;
-  const deleteMenuOpen = () => !!deleteMenuItem();
+  // Open if Google's menu says so (never click the ⋮ again then: that would close it).
+  const deleteMenuOpen = () => !!deleteMenuItem() || (!!deleteOpener && deleteOpener.getAttribute('aria-expanded') === 'true');
   /** Focuses the ⋮ button so a real Return key (trusted, so Google honours it) opens its menu. */
   function deleteFocusOpener() {
     if (!deleteOpener) return false;
@@ -1645,7 +1656,8 @@
         log(
           'error',
           `delete: no Delete in the menu. opener aria-expanded=${deleteOpener && deleteOpener.getAttribute('aria-expanded')} connected=${!!deleteOpener && deleteOpener.isConnected} | ` +
-            `overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 900) : 'none'}`
+            `controls: ${overlay ? [...overlay.querySelectorAll('button, [role="menuitem"]')].map((b) => textOfControl(b).slice(0, 30)).join(' | ') : 'none'} | ` +
+            `overlay: ${overlay ? outline(overlay, 0, 5, [], true).join(' / ').slice(0, 900) : 'none'}`
         );
         throw new Error('Google’s menu has no Delete option for this conversation. Use View ▸ Show Google Messages Web.');
       }
