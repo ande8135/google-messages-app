@@ -18,6 +18,13 @@ struct NewConversationSheet: View {
             Text("New Message")
                 .font(.title3.weight(.semibold))
 
+            if let share = store.pendingShare {
+                Label(Self.describe(share), systemImage: "square.and.arrow.down")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
             HStack(spacing: 8) {
                 Text("To:").foregroundStyle(.secondary)
                 TextField("Name or phone number", text: $recipient)
@@ -66,6 +73,13 @@ struct NewConversationSheet: View {
         .padding(20)
         .frame(width: 420)
         .onAppear { isFocused = true }
+    }
+
+    private static func describe(_ share: MessagesStore.IncomingShare) -> String {
+        var parts: [String] = []
+        if !share.text.isEmpty { parts.append("“\(share.text.prefix(60))\(share.text.count > 60 ? "…" : "")”") }
+        if !share.files.isEmpty { parts.append(share.files.count == 1 ? share.files[0].lastPathComponent : "\(share.files.count) files") }
+        return "Sending " + parts.joined(separator: " and ")
     }
 
     private func start() {

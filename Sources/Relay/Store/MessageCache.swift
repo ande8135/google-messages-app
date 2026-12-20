@@ -11,6 +11,9 @@ struct MessageCacheFile: Codable, Sendable {
     var version = 1
     var conversations: [Conversation]
     var threads: [String: [Message]]
+    /// Where you left off, restored at launch (optional: older files don't have them).
+    var selectedID: String? = nil
+    var drafts: [String: String]? = nil
 }
 
 enum MessageCache {

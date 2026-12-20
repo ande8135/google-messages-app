@@ -52,3 +52,43 @@ enum AttachmentChunks {
         }
     }
 }
+
+/// `sms:` and `smsto:` links ("sms:+15551234567?body=Hi", "sms://+15551234567", "smsto:+15551234567:Hi").
+/// Only phone-number recipients are accepted, so a link can't steer Relay at an arbitrary
+/// name or search. A body only ever becomes a draft; it is never sent for you.
+enum SMSLink {
+    struct Parsed: Equatable {
+        var recipient: String?
+        var body: String?
+    }
+
+    static func parse(_ url: URL) -> Parsed? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "sms" || scheme == "smsto" else { return nil }
+        var rest = String(url.absoluteString.dropFirst(scheme.count + 1))
+        if rest.hasPrefix("//") { rest.removeFirst(2) }
+
+        var body: String?
+        if let question = rest.firstIndex(of: "?") {
+            let query = String(rest[rest.index(after: question)...])
+            rest = String(rest[..<question])
+            body = URLComponents(string: "x://x?\(query)")?.queryItems?.first { $0.name.lowercased() == "body" }?.value
+        }
+        if scheme == "smsto", let colon = rest.firstIndex(of: ":") {
+            if body == nil { body = String(rest[rest.index(after: colon)...]).removingPercentEncoding }
+            rest = String(rest[..<colon])
+        }
+        if rest.hasSuffix("/") { rest.removeLast() }
+
+        let first = rest.split(whereSeparator: { ",;".contains($0) }).first.map(String.init)
+        var recipient: String?
+        if let first {
+            guard let decoded = first.removingPercentEncoding?.trimmingCharacters(in: .whitespaces), !decoded.isEmpty,
+                  decoded.unicodeScalars.allSatisfy({ "+0123456789-(). ".unicodeScalars.contains($0) })
+            else { return nil }
+            recipient = decoded
+        }
+        let cleanBody = body?.isEmpty == true ? nil : body
+        guard recipient != nil || cleanBody != nil else { return nil }
+        return Parsed(recipient: recipient, body: cleanBody)
+    }
+}

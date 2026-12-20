@@ -25,9 +25,10 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: store.showsWeb)
-        .sheet(isPresented: $store.isComposingNew) {
+        .sheet(isPresented: $store.isComposingNew, onDismiss: { store.pendingShare = nil }) {
             NewConversationSheet()
         }
+        .onOpenURL { store.handle(url: $0) }
         .alert(
             "Couldn’t complete that",
             isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } }),

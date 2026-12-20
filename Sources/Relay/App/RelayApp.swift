@@ -33,7 +33,10 @@ struct RelayApp: App {
 
 /// Keeps the app (and the Google Messages connection) alive with no windows open,
 /// like Messages, so notifications keep arriving.
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let servicesProvider = ServicesProvider()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
@@ -41,11 +44,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { MessagesStore.current?.saveNow() }
         }
+        // "Send with Relay" in the Services menu.
+        NSApp.servicesProvider = servicesProvider
+        NSUpdateDynamicServices()
         Log.info("Relay \(version) (\(build)) launched on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    // MARK: Dock menu
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let store = MessagesStore.current else { return nil }
+        let menu = NSMenu()
+        let newMessage = NSMenuItem(title: "New Message", action: #selector(dockNewMessage), keyEquivalent: "")
+        newMessage.target = self
+        menu.addItem(newMessage)
+
+        let unread = store.conversations.filter { store.isUnread($0) }.prefix(8)
+        if !unread.isEmpty {
+            menu.addItem(.separator())
+            let showPreviews = Prefs.bool(Prefs.showPreviews)
+            for conversation in unread {
+                let preview = showPreviews ? " – \(conversation.snippet.prefix(40))" : ""
+                let item = NSMenuItem(title: "\(conversation.name)\(preview)", action: #selector(dockOpenConversation(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = conversation.id
+                item.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "Unread")?
+                    .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+
+    @objc private func dockNewMessage() {
+        guard let store = MessagesStore.current else { return }
+        store.showWebInterface = false
+        store.openMainWindow?()
+        NSApp.activate()
+        store.isComposingNew = true
+    }
+
+    @objc private func dockOpenConversation(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        MessagesStore.current?.reveal(conversationID: id)
+    }
+}
+
+/// Receives "Send with Relay" from the Services menu (selected text, or files in Finder).
+@MainActor
+final class ServicesProvider: NSObject {
+    @objc func sendWithRelay(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let files = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard !text.isEmpty || !files.isEmpty else {
+            error.pointee = "Nothing to send." as NSString
+            return
+        }
+        MessagesStore.current?.receive(MessagesStore.IncomingShare(text: files.isEmpty ? text : "", files: files))
     }
 }
 

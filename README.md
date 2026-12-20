@@ -127,6 +127,19 @@ the UI stops updating:
 
 You can always use ⌥⌘G to work in Google's own interface in the meantime.
 
+## Working with the rest of macOS
+
+- **Dock menu:** right-click Relay's Dock icon for New Message and your unread conversations.
+- **`sms:` links:** Relay can open `sms:` and `smsto:` links (a number only; any text becomes a
+  draft and is never sent for you). macOS keeps Messages as the default, so to use Relay,
+  set it yourself, e.g. with [duti](https://github.com/moretension/duti):
+  `duti -s <bundle id> sms` (see `defaults read /Applications/Relay.app/Contents/Info CFBundleIdentifier`).
+- **Services menu:** select text anywhere (or files in Finder) ▸ Services ▸ **Send with Relay**, then
+  choose who it's for. If it doesn't appear right after installing, log out and in again,
+  or run `/System/Library/CoreServices/pbs -update`.
+- **Where you left off:** Relay reopens the conversation you had open and keeps unsent drafts
+  (stored in the local copy, so turning that off in Settings turns this off too).
+
 ## Tests
 
 ```zsh

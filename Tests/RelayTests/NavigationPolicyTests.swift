@@ -35,3 +35,35 @@ final class NavigationPolicyTests: XCTestCase {
         }
     }
 }
+
+final class SMSLinkTests: XCTestCase {
+    private func parse(_ string: String) -> SMSLink.Parsed? { SMSLink.parse(URL(string: string)!) }
+
+    func testPlainNumber() {
+        XCTAssertEqual(parse("sms:+15551234567"), .init(recipient: "+15551234567", body: nil))
+        XCTAssertEqual(parse("sms://+15551234567"), .init(recipient: "+15551234567", body: nil))
+        XCTAssertEqual(parse("sms:(555)%20123-4567"), .init(recipient: "(555) 123-4567", body: nil))
+    }
+
+    func testBodyFromQueryIsDecoded() {
+        XCTAssertEqual(parse("sms:+15551234567?body=Hello%20there%21"), .init(recipient: "+15551234567", body: "Hello there!"))
+        XCTAssertEqual(parse("sms:?body=Just%20text"), .init(recipient: nil, body: "Just text"))
+    }
+
+    func testSmsToBodyAfterColon() {
+        XCTAssertEqual(parse("smsto:+15551234567:On%20my%20way"), .init(recipient: "+15551234567", body: "On my way"))
+        XCTAssertEqual(parse("smsto:+15551234567"), .init(recipient: "+15551234567", body: nil))
+    }
+
+    func testFirstOfSeveralRecipients() {
+        XCTAssertEqual(parse("sms:+15551111111,+15552222222")?.recipient, "+15551111111")
+    }
+
+    func testRejectsNonNumbersAndOtherSchemes() {
+        XCTAssertNil(parse("sms:Ada%20Lovelace"), "names are not accepted from links")
+        XCTAssertNil(parse("sms:%3Cscript%3E"))
+        XCTAssertNil(parse("sms:"))
+        XCTAssertNil(parse("tel:+15551234567"))
+        XCTAssertNil(parse("https://example.com"))
+    }
+}

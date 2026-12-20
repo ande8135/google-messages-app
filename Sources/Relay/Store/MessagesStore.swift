@@ -18,7 +18,9 @@ final class MessagesStore {
     var searchText = ""
     var showWebInterface = false
     var isComposingNew = false
-    var drafts: [String: String] = [:]
+    var drafts: [String: String] = [:] {
+        didSet { scheduleSave() }
+    }
     var pendingAttachments: [String: [String]] = [:]
     var errorMessage: String?
     /// The in-app photo viewer, when open.
@@ -51,6 +53,12 @@ final class MessagesStore {
         if Prefs.bool(Prefs.keepLocalCopy), let cached = MessageCache.load() {
             conversations = cached.conversations
             threadCache = cached.threads
+            // Pick up where you left off: the conversation and unsent drafts.
+            drafts = cached.drafts ?? [:]
+            if let id = cached.selectedID, cached.conversations.contains(where: { $0.id == id }) {
+                selectedID = id
+                pendingOpen = id
+            }
             Log.info("Loaded \(cached.conversations.count) conversations and \(cached.threads.count) threads from the local copy", category: "cache")
         }
         bridge.onConversations = { [weak self] in self?.apply(conversations: $0) }
@@ -213,6 +221,8 @@ final class MessagesStore {
     // MARK: - Local copy
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// A restored conversation to open in Google's page once it is ready.
+    @ObservationIgnored private var pendingOpen: String?
 
     /// The running store, so app termination can flush the local copy.
     static private(set) var current: MessagesStore?
@@ -236,7 +246,10 @@ final class MessagesStore {
         for id in recent {
             if let messages = threadCache[id] { threads[id] = Array(messages.suffix(MessageCache.maxMessagesPerThread)) }
         }
-        return MessageCacheFile(conversations: conversations, threads: threads)
+        return MessageCacheFile(
+            conversations: conversations, threads: threads,
+            selectedID: selectedID, drafts: drafts.filter { !$0.value.isEmpty }
+        )
     }
 
     private func scheduleSave() {
@@ -261,7 +274,10 @@ final class MessagesStore {
     @ObservationIgnored private var selectTask: Task<Void, Never>?
 
     func select(_ id: String?) {
+        if let id { applyPendingShare(to: id) }
         guard id != selectedID else { return }
+        pendingOpen = nil
+        scheduleSave()
         imageViewer = nil
         selectedID = id
         openStartedAt = id.map { (id: $0, at: Date()) }
@@ -339,10 +355,79 @@ final class MessagesStore {
             let id = try await bridge.startConversation(with: recipient)
             showWebInterface = false
             selectedID = id
+            pendingOpen = nil
+            scheduleSave()
+            applyPendingShare(to: id)
             return true
         } catch {
+            pendingShare = nil
             showError(error.localizedDescription)
             return false
+        }
+    }
+
+    // MARK: - Restoring where you left off
+
+    /// The page can't open a conversation until it has loaded; once it has, open
+    /// the one restored from last time (if you're looking at Relay; otherwise when you return).
+    private func openRestoredConversation() {
+        guard let id = pendingOpen, selectedID == id, conversations.contains(where: { $0.id == id }) else { return }
+        pendingOpen = nil
+        if isLooking {
+            Task { await bridge.openConversation(id) }
+        } else {
+            isParked = true // opened by unparkIfLooking when you come back
+        }
+    }
+
+    // MARK: - Links, Services and other apps handing Relay something
+
+    /// Text and files to put into a conversation, from an `sms:` link or the Services menu.
+    struct IncomingShare {
+        var text = ""
+        var files: [URL] = []
+    }
+
+    var pendingShare: IncomingShare?
+
+    /// Brings Relay forward. With a recipient the conversation is opened (or started)
+    /// straight away; without one the New Message sheet asks who it is for.
+    func receive(_ share: IncomingShare, recipient: String? = nil) {
+        guard !share.text.isEmpty || !share.files.isEmpty || recipient != nil else { return }
+        showWebInterface = false
+        openMainWindow?()
+        NSApp.activate()
+        pendingShare = share
+        if let recipient, !recipient.isEmpty {
+            Task { _ = await startConversation(with: recipient) }
+        } else if share.text.isEmpty && share.files.isEmpty {
+            pendingShare = nil
+        } else {
+            isComposingNew = true
+        }
+    }
+
+    /// Handles `sms:` / `smsto:` links.
+    func handle(url: URL) {
+        guard let link = SMSLink.parse(url) else {
+            Log.info("Ignored a link Relay can't handle: \(url.scheme ?? "?")", category: "store")
+            return
+        }
+        Log.info("Opened an sms link", category: "store")
+        receive(IncomingShare(text: link.body ?? ""), recipient: link.recipient)
+    }
+
+    /// Puts a pending share into the conversation just chosen: text becomes a draft
+    /// (never sent for you), files are attached.
+    private func applyPendingShare(to id: String) {
+        guard let share = pendingShare else { return }
+        pendingShare = nil
+        if !share.text.isEmpty {
+            let existing = drafts[id] ?? ""
+            drafts[id] = existing.isEmpty ? share.text : existing + "\n" + share.text
+        }
+        if !share.files.isEmpty {
+            Task { await attach(share.files, to: id) }
         }
     }
 
@@ -359,8 +444,8 @@ final class MessagesStore {
         Task { await attach(urls) }
     }
 
-    func attach(_ urls: [URL]) async {
-        guard let id = selectedID, !urls.isEmpty else { return }
+    func attach(_ urls: [URL], to conversationID: String? = nil) async {
+        guard let id = conversationID ?? selectedID, !urls.isEmpty else { return }
         // Read from disk off the main thread: these can be large.
         let (files, tooLarge) = await Task.detached(priority: .userInitiated) { () -> ([OutgoingFile], [String]) in
             let maxBytes = 100 * 1024 * 1024
@@ -518,6 +603,7 @@ final class MessagesStore {
         }
         lastSeen = Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         conversations = new
+        openRestoredConversation()
         scheduleSave()
         markSeenAndRefreshBadge()
     }
