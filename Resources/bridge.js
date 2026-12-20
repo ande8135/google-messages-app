@@ -1188,7 +1188,14 @@
           `overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 1200) : 'none'}`
       );
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-      throw new Error(offered.length ? `Google Messages doesn’t offer ${emoji}. It offers: ${offered.slice(0, 8).join(' ')}` : 'Google’s reaction menu didn’t open.');
+      const supported = [...new Set(reactionMenuOptions().flatMap((o) => `${o.label} ${o.hay}`.match(PICTOGRAPH) || []))];
+      throw new Error(
+        supported.length
+          ? `Google Messages for web only supports these reactions: ${supported.join(' ')}`
+          : offered.length
+            ? `Google Messages doesn’t offer ${emoji}.`
+            : 'Google’s reaction menu didn’t open.'
+      );
     }
     if (scripted) {
       pressButton(option.node);

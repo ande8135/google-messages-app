@@ -339,7 +339,7 @@ final class MessagesStore {
         }
     }
 
-    /// Reactions Relay offers; Google's own menu decides what actually works.
+    /// The six reactions Google Messages for web supports (its popup has no others).
     static let reactionChoices = ["👍", "❤️", "😂", "😮", "😢", "😡"]
 
     func react(_ emoji: String, to message: Message) async {

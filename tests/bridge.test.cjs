@@ -139,7 +139,7 @@ test('reacts to a message through Google’s reaction menu', async () => {
   assert.equal(await page.evaluate(() => window.__relay.reactToMessage('101', 'm3', '😡')), true);
   await settle();
   assert.deepEqual(latest('thread').messages.find((m) => m.id === 'm3').reactions.map((r) => r.emoji), ['😡']);
-  await assert.rejects(page.evaluate(() => window.__relay.reactToMessage('101', 'm1', '🤯')), /doesn.t offer/);
+  await assert.rejects(page.evaluate(() => window.__relay.reactToMessage('101', 'm1', '🤯')), /only supports these reactions/);
   await page.close();
 });
 
