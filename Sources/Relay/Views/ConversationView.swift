@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -91,8 +90,8 @@ struct MessageListView: View {
     @State private var viewportHeight: CGFloat = 0
     /// How far the newest message is below the visible area (macOS 15+; 0 when unknown).
     @State private var distanceFromBottom: CGFloat = 0
-    /// The thread's AppKit scroll view, to scroll to its true end (the scrollbar fully down).
-    @State private var scroller = ScrollerHolder()
+    /// Asks the thread to scroll to its true end (see `ThreadEndScroller`).
+    @State private var endRequest = ScrollRequest()
 
     var body: some View {
         let lastOutgoing = lastOutgoingIndex
@@ -124,7 +123,6 @@ struct MessageListView: View {
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
-                        .background(ScrollerFinder(holder: scroller))
                         .background(GeometryReader { geo in
                             Color.clear.preference(key: ThreadBottomKey.self, value: geo.frame(in: .named(Self.space)).maxY)
                         })
@@ -166,6 +164,7 @@ struct MessageListView: View {
                 // macOS 15+ reads the real scroll position below; this estimate is only for macOS 14.
                 if !Self.hasScrollGeometry, isSettled { isNearBottom = maxY.map { $0 - viewportHeight < 120 } ?? false }
             }
+            .modifier(ThreadEndScroller(request: endRequest))
             .modifier(ScrollPositionTracker { distance in
                 // Exactly how far the end of the thread is below the visible area.
                 distanceFromBottom = distance
@@ -184,21 +183,17 @@ struct MessageListView: View {
                     proxy.scrollTo(anchor, anchor: .top)
                     anchorBeforeOlder = nil
                 } else if !isSettled || isNearBottom || new.last != old.last && messages.last?.outgoing == true {
-                    if isSettled {
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-                    } else {
-                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                    }
+                    scrollToEnd(proxy, animated: isSettled)
                 }
             }
             .onChange(of: typing) { _, isTyping in
-                if isTyping, isNearBottom { withAnimation { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+                if isTyping, isNearBottom { scrollToEnd(proxy, animated: true) }
             }
             .task {
                 // Pin to the end while the thread first renders, then arm "load older".
                 for delay in [0, 30, 100, 250] {
                     try? await Task.sleep(for: .milliseconds(delay))
-                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    scrollToEnd(proxy, animated: false)
                 }
                 isNearBottom = true
                 isSettled = true
@@ -212,22 +207,28 @@ struct MessageListView: View {
         }
     }
 
+    /// Scrolls to the very end of the thread (the scrollbar fully down).
+    private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
+        if Self.hasScrollGeometry {
+            endRequest = ScrollRequest(id: endRequest.id + 1, animated: animated)
+        } else if animated {
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        } else {
+            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+        }
+    }
+
     /// In a lazy list the end may be far away and its height only estimated, so
     /// scroll in steps until it has been reached.
     private func jumpToBottom(_ proxy: ScrollViewProxy) {
         isNearBottom = true
         Task {
-            // Row heights are estimated until built, so one scroll can stop short. Keep
-            // scrolling until the newest message really is in view (or give up after ~2 s).
+            // Row heights are estimated until built, so one scroll can stop short. Repeat
+            // until the scrollbar is really at the end (or give up after ~2 s).
             for step in 0..<24 {
                 try? await Task.sleep(for: .milliseconds(step == 0 ? 0 : 80))
                 if step >= 2, Self.hasScrollGeometry, distanceFromBottom < 1.5 { break }
-                withAnimation(step == 0 ? .easeOut(duration: 0.25) : nil) {
-                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                }
-                // scrollTo lines the last marker up with the edge, which leaves the thread's
-                // bottom padding (and any inset) below it: finish at the true end.
-                if step >= 1 { scroller.scrollToEnd() }
+                scrollToEnd(proxy, animated: step == 0)
                 if step >= 3, !Self.hasScrollGeometry { break }
             }
             isNearBottom = Self.hasScrollGeometry ? distanceFromBottom < 24 : true
@@ -329,41 +330,41 @@ private struct ScrollPositionTracker: ViewModifier {
     }
 }
 
-/// Holds the AppKit scroll view behind the SwiftUI thread.
-@MainActor
-final class ScrollerHolder {
-    weak var scrollView: NSScrollView?
-
-    /// Scrolls so the scrollbar is all the way down.
-    func scrollToEnd() {
-        guard let scrollView, let document = scrollView.documentView else { return }
-        let clip = scrollView.contentView
-        let inset = scrollView.contentInsets.bottom
-        let y = document.isFlipped
-            ? max(document.bounds.height - clip.bounds.height + inset, document.bounds.minY - scrollView.contentInsets.top)
-            : document.bounds.minY - inset
-        clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: y))
-        scrollView.reflectScrolledClipView(clip)
-    }
+struct ScrollRequest: Equatable {
+    var id = 0
+    var animated = false
 }
 
-/// An invisible view inside the thread that finds its enclosing NSScrollView.
-private struct ScrollerFinder: NSViewRepresentable {
-    let holder: ScrollerHolder
+/// Scrolls the thread to its real end (the scrollbar all the way down) on request. This is
+/// SwiftUI's own bottom edge, which, unlike scrolling to a marker view, also covers the
+/// padding below the last message. (macOS 15+.)
+private struct ThreadEndScroller: ViewModifier {
+    let request: ScrollRequest
 
-    func makeNSView(context: Context) -> NSView { FinderView(holder: holder) }
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    private final class FinderView: NSView {
-        let holder: ScrollerHolder
-        init(holder: ScrollerHolder) {
-            self.holder = holder
-            super.init(frame: .zero)
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            Inner(request: request, content: content)
+        } else {
+            content
         }
-        required init?(coder: NSCoder) { fatalError() }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let found = enclosingScrollView { holder.scrollView = found }
+    }
+
+    @available(macOS 15.0, *)
+    private struct Inner: View {
+        let request: ScrollRequest
+        let content: Content
+        @State private var position = ScrollPosition(edge: .bottom)
+
+        var body: some View {
+            content
+                .scrollPosition($position)
+                .onChange(of: request) { _, new in
+                    if new.animated {
+                        withAnimation(.easeOut(duration: 0.25)) { position.scrollTo(edge: .bottom) }
+                    } else {
+                        position.scrollTo(edge: .bottom)
+                    }
+                }
         }
     }
 }
