@@ -40,12 +40,14 @@ struct RootView: View {
         }
         .onAppear {
             store.openMainWindow = { [openWindow] in openWindow(id: "main") }
+            store.windowDidOpen()
         }
+        .onDisappear { store.windowDidClose() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            store.isAppActive = true
+            store.appDidBecomeActive()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            store.isAppActive = false
+            store.appDidResignActive()
         }
     }
 }

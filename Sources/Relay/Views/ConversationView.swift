@@ -75,23 +75,29 @@ struct MessageListView: View {
     let typing: Bool
     let isGroup: Bool
     @Environment(MessagesStore.self) private var store
-    /// Loading older messages is only armed once the thread has settled at the bottom;
-    /// otherwise the top sentinel fires on open and the view lands mid-thread.
+    /// Loading older messages is only armed once the thread has settled at the bottom.
     @State private var isSettled = false
     /// The message that was first before loading older ones, to keep the user's place.
     @State private var anchorBeforeOlder: String?
+    /// Whether the user is at (or near) the newest message; if so, stay pinned there
+    /// whenever Google adds messages, above or below.
+    @State private var isNearBottom = true
+    @State private var topOffset: CGFloat = 0
+    @State private var bottomOffset: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 0
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 0) {
+                // A plain VStack (not lazy): Google keeps only the recent part of a
+                // thread on the page, and exact row heights make "scroll to the end"
+                // land exactly at the end.
+                VStack(spacing: 0) {
                     Color.clear
                         .frame(height: 1)
-                        .onAppear {
-                            guard isSettled, anchorBeforeOlder == nil else { return }
-                            anchorBeforeOlder = messages.first?.id
-                            store.loadOlderMessages()
-                        }
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: ThreadTopKey.self, value: geo.frame(in: .named(Self.space)).minY)
+                        })
 
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         row(message, previous: index > 0 ? messages[index - 1] : nil,
@@ -106,37 +112,63 @@ struct MessageListView: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .bottomLeading)))
                     }
 
-                    Color.clear.frame(height: 1).id(Self.bottomID)
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.bottomID)
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: ThreadBottomKey.self, value: geo.frame(in: .named(Self.space)).maxY)
+                        })
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .animation(.easeOut(duration: 0.2), value: typing)
             }
+            .coordinateSpace(name: Self.space)
+            .background(GeometryReader { geo in
+                Color.clear.preference(key: ThreadViewportKey.self, value: geo.size.height)
+            })
             .defaultScrollAnchor(.bottom)
-            .onChange(of: messages.last?.id) { _, _ in
-                if isSettled {
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-                } else {
-                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            .onPreferenceChange(ThreadViewportKey.self) { height in
+                viewportHeight = height
+            }
+            .onPreferenceChange(ThreadBottomKey.self) { maxY in
+                bottomOffset = maxY
+                if isSettled { isNearBottom = maxY - viewportHeight < 120 }
+            }
+            .onPreferenceChange(ThreadTopKey.self) { minY in
+                topOffset = minY
+                // Top of the thread scrolled into view: ask Google for older messages.
+                guard isSettled, anchorBeforeOlder == nil, minY > -40, !isNearBottom || messagesFitOnScreen else { return }
+                anchorBeforeOlder = messages.first?.id
+                store.loadOlderMessages()
+            }
+            .onChange(of: messages.map(\.id)) { old, new in
+                if let anchor = anchorBeforeOlder, new.first != old.first {
+                    // Older messages arrived above: keep what the user was reading in place.
+                    proxy.scrollTo(anchor, anchor: .top)
+                    anchorBeforeOlder = nil
+                } else if !isSettled || isNearBottom || new.last != old.last && messages.last?.outgoing == true {
+                    if isSettled {
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                    } else {
+                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    }
                 }
             }
-            .onChange(of: messages.first?.id) { _, _ in
-                // Older messages were prepended: stay on what the user was reading.
-                guard let anchor = anchorBeforeOlder else { return }
-                proxy.scrollTo(anchor, anchor: .top)
-                anchorBeforeOlder = nil
+            .onChange(of: typing) { _, isTyping in
+                if isTyping, isNearBottom { withAnimation { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
             }
             .task {
-                // Lazy stacks size rows as they appear, so one scroll on appear can stop
-                // short. Pin to the bottom a few times while the thread renders.
-                for delay in [0, 50, 150, 350] {
+                // Pin to the end while the thread first renders, then arm "load older".
+                for delay in [0, 30, 100, 250] {
                     try? await Task.sleep(for: .milliseconds(delay))
                     proxy.scrollTo(Self.bottomID, anchor: .bottom)
                 }
+                isNearBottom = true
                 isSettled = true
             }
             .task(id: anchorBeforeOlder) {
-                // Nothing older arrived (start of the conversation): re-arm.
+                // Nothing older arrived (start of the conversation): re-arm later.
                 guard anchorBeforeOlder != nil else { return }
                 try? await Task.sleep(for: .seconds(3))
                 anchorBeforeOlder = nil
@@ -144,6 +176,10 @@ struct MessageListView: View {
         }
     }
 
+    /// Short threads fit without scrolling; then the top is always "visible".
+    private var messagesFitOnScreen: Bool { bottomOffset - topOffset <= viewportHeight }
+
+    private static let space = "relay.thread"
     private static let bottomID = "relay.bottom"
 
     private var lastOutgoingIndex: Int? {
@@ -191,4 +227,19 @@ struct MessageListView: View {
         guard let b, b.kind == .message else { return false }
         return a.outgoing == b.outgoing && a.sender == b.sender
     }
+}
+
+private struct ThreadTopKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct ThreadBottomKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+private struct ThreadViewportKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

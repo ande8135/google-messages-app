@@ -93,6 +93,13 @@ On first launch:
 To develop in Xcode, run `open Package.swift`. Notifications need the bundled app
 (`build-app.sh`), because `swift run` has no bundle identifier.
 
+## Local copy of messages
+
+To show conversations instantly, Relay keeps a copy of the conversation list and
+your 40 most recent threads in `~/Library/Application Support/Relay/cache.json`,
+readable only by your user account. Turn it off in **Settings ▸ Keep a local copy
+of recent messages**, which also deletes it. Unpairing deletes it too.
+
 ## Logs & troubleshooting
 
 - **Log file:** `~/Library/Logs/Relay/relay.log`. Open it with **Help ▸ Show Log

@@ -42,6 +42,11 @@ final class MessagesStore {
 
     init() {
         Prefs.registerDefaults()
+        if Prefs.bool(Prefs.keepLocalCopy), let cached = MessageCache.load() {
+            conversations = cached.conversations
+            threadCache = cached.threads
+            Log.info("Loaded \(cached.conversations.count) conversations and \(cached.threads.count) threads from the local copy", category: "cache")
+        }
         bridge.onConversations = { [weak self] in self?.apply(conversations: $0) }
         bridge.onThread = { [weak self] in self?.apply(thread: $0) }
         bridge.onPhase = { [weak self] snapshot in
@@ -105,6 +110,84 @@ final class MessagesStore {
         errorMessage = message
     }
 
+    // MARK: - Away / parking
+
+    /// Whatever conversation is open in the hidden Google Messages page gets new
+    /// messages marked read instantly. When you're not looking at Relay, leave the
+    /// conversation so they stay unread (dock badge, alerts), like Messages does.
+    @ObservationIgnored private var parkTask: Task<Void, Never>?
+    @ObservationIgnored private var isParked = false
+    private(set) var isWindowOpen = true
+
+    private var isLooking: Bool { isAppActive && isWindowOpen && !showsWeb }
+
+    func appDidBecomeActive() {
+        isAppActive = true
+        unparkIfLooking()
+    }
+
+    func appDidResignActive() {
+        isAppActive = false
+        parkIfAway(after: .seconds(2))
+    }
+
+    func windowDidOpen() {
+        isWindowOpen = true
+        unparkIfLooking()
+    }
+
+    func windowDidClose() {
+        isWindowOpen = false
+        parkIfAway()
+    }
+
+    private func parkIfAway(after delay: Duration = .zero) {
+        parkTask?.cancel()
+        parkTask = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard let self, !Task.isCancelled, !self.isLooking else { return }
+            await self.bridge.closeConversation()
+            self.isParked = true
+            Log.debug("Left the open conversation while away", category: "store")
+        }
+    }
+
+    private func unparkIfLooking() {
+        parkTask?.cancel()
+        guard isLooking, isParked else { return }
+        isParked = false
+        if let id = selectedID {
+            notifications.clear(conversationID: id)
+            Task { await bridge.openConversation(id) }
+        }
+    }
+
+    // MARK: - Local copy
+
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+
+    private func scheduleSave() {
+        guard Prefs.bool(Prefs.keepLocalCopy) else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            let recent = self.conversations.prefix(MessageCache.maxThreads).map(\.id)
+            var threads: [String: [Message]] = [:]
+            for id in recent {
+                if let messages = self.threadCache[id] { threads[id] = Array(messages.suffix(MessageCache.maxMessagesPerThread)) }
+            }
+            let file = MessageCacheFile(conversations: self.conversations, threads: threads)
+            await Task.detached(priority: .utility) { MessageCache.save(file) }.value
+        }
+    }
+
+    func clearLocalCopy() {
+        saveTask?.cancel()
+        MessageCache.clear()
+        Log.info("Deleted the local copy of messages", category: "cache")
+    }
+
     // MARK: - Selection
 
     func select(_ id: String?) {
@@ -157,6 +240,7 @@ final class MessagesStore {
         do {
             try await bridge.send(text, to: id)
             pendingAttachments[id] = nil
+            parkIfAway() // e.g. replied from a notification while Relay is in the background
             // Fallback cleanup in case the echo is never matched (e.g. text was rewritten).
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
@@ -297,6 +381,7 @@ final class MessagesStore {
     // MARK: - Account
 
     func signOut() async {
+        clearLocalCopy()
         conversations = []
         thread = .empty
         selectedID = nil
@@ -317,6 +402,7 @@ final class MessagesStore {
         }
         lastSeen = Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         conversations = new
+        scheduleSave()
         let badge = unreadCount > 0 ? String(unreadCount) : nil
         if NSApp.dockTile.badgeLabel != badge {
             NSApp.dockTile.badgeLabel = badge
@@ -334,7 +420,7 @@ final class MessagesStore {
         }
         guard isNew else { return false }
         // Don't alert for the conversation the user is looking at.
-        let onScreen = isAppActive && !showsWeb && selectedID == conversation.id
+        let onScreen = isLooking && selectedID == conversation.id
         Log.info(
             "New message in \(conversation.id) (unread: \(conversation.unread), app active: \(isAppActive), on screen: \(onScreen)) → \(onScreen ? "no alert" : "alert")",
             category: "store"
@@ -352,6 +438,7 @@ final class MessagesStore {
         }
         if !new.messages.isEmpty {
             threadCache[id] = new.messages
+            scheduleSave()
             if threadCache.count > 40, let evict = threadCache.keys.first(where: { $0 != id && $0 != selectedID }) {
                 threadCache[evict] = nil
             }

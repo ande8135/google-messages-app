@@ -7,6 +7,7 @@ enum Prefs {
     static let playSound = "playSound"
     static let showMenuBarExtra = "showMenuBarExtra"
     static let webTheme = "webTheme"
+    static let keepLocalCopy = "keepLocalCopy"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -15,6 +16,7 @@ enum Prefs {
             playSound: true,
             showMenuBarExtra: true,
             webTheme: true,
+            keepLocalCopy: true,
         ])
     }
 

@@ -73,6 +73,11 @@ final class MessagesBridge: NSObject {
         (try? await call("openConversation", "openConversation(id)", ["id": id])) as? Bool ?? false
     }
 
+    /// Leaves the open conversation so Google doesn't mark new messages read.
+    func closeConversation() async {
+        _ = try? await call("closeConversation", "closeConversation()", logFailures: false)
+    }
+
     func send(_ text: String, to conversationID: String) async throws {
         Log.info("Sending \(text.count) characters to conversation \(conversationID)", category: "bridge")
         let result = try await call(

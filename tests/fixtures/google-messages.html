@@ -13,8 +13,8 @@
       '101': { name: 'Ada Lovelace', unread: true, msgs: [
         { id: 'm1', out: false, text: 'Hi there' },
         { id: 'm2', out: true, text: 'Hello Ada', status: 'Read', reactions: [
-          ['❤️', 2, 'Lynn Chaffey, Mom reacted with ❤️'],
-          ['👍', 1, 'You reacted with 👍'],
+          ['❤️', 'Lynn Chaffey, Mom'],
+          ['👍', 'You'],
         ] },
         { id: 'm3', out: false, text: 'Lunch tomorrow?' },
       ]},
@@ -57,7 +57,7 @@
               <mws-text-message-part ${x.aria ? `aria-label="${x.aria}"` : ''}><div class="text-msg-content">${x.text}</div></mws-text-message-part>
               ${x.img ? `<mws-image-message-part><img src="${x.img}"></mws-image-message-part>` : ''}
               ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}
-              ${x.reactions ? `<mw-message-reactions-display>${x.reactions.map(([e, n, label]) => `<button aria-label="${label}">${e}${n > 1 ? `<span>${n}</span>` : ''}</button>`).join('')}</mw-message-reactions-display>` : ''}
+              ${x.reactions ? `<mw-message-reactions-display>${x.reactions.map(([e, who], i) => `<span class="reaction" data-e2e-reaction tabindex="0"><span class="mat-mdc-tooltip-trigger msg-reactions-bubble" data-e2e-reaction-emoji aria-describedby="tip-${x.id}-${i}" cdk-describedby-host><img aria-label="${e}" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="16" height="16"></span></span>`).join('')}</mw-message-reactions-display>` : ''}
             </mws-message-wrapper>`).join('')}
           <div style="height:400px"></div>
         </div>
@@ -131,6 +131,15 @@
         pendingFiles = [];
         render();
       };
+      const tips = c.msgs.flatMap((x) => (x.reactions || []).map(([, who], i) => `<div id="tip-${x.id}-${i}" class="cdk-describedby-message">${who}</div>`)).join('');
+      let container = document.getElementById('cdk-describedby-message-container');
+      if (!container) {
+        container = document.createElement('div');
+        container.id = 'cdk-describedby-message-container';
+        container.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;visibility:hidden';
+        document.body.appendChild(container);
+      }
+      container.innerHTML = tips;
       renderList();
     }
     function render() { renderList(); renderThread(); }

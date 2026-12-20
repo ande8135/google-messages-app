@@ -27,7 +27,15 @@
 
   // Not on Google Messages (e.g. accounts.google.com sign-in): only report the phase.
   if (location.hostname !== 'messages.google.com') {
-    window.__relay = { snapshot: () => ({ phase: 'auth' }) };
+    /** Leave the open conversation (so Google doesn't mark new messages read). */
+  function closeConversation() {
+    if (!currentConversationId()) return true;
+    navigate('/web/conversations');
+    schedule();
+    return true;
+  }
+
+  window.__relay = { snapshot: () => ({ phase: 'auth' }) };
     post('phase', { phase: 'auth', banner: '' });
     return;
   }
@@ -335,9 +343,52 @@
       .filter((x) => x.length > 1 && /\p{L}/u.test(x) && !/^you$/i.test(x));
   }
 
+  /** Text of elements referenced by aria-describedby (Material tooltips live there). */
+  function describedText(el) {
+    return (el.getAttribute('aria-describedby') || '')
+      .split(/\s+/)
+      .map((id) => id && document.getElementById(id))
+      .filter(Boolean)
+      .map((n) => clean(n.textContent))
+      .filter(Boolean)
+      .join(', ');
+  }
+
+  /**
+   * Live page: span.reaction[data-e2e-reaction] > span.mat-mdc-tooltip-trigger
+   * [aria-describedby] > img[aria-label="😂"]. The emoji is the img label; who
+   * reacted is the tooltip text, reachable through aria-describedby.
+   */
+  function reactionsFromItems(node) {
+    const items = node.querySelectorAll('[data-e2e-reaction], .reaction');
+    const merged = new Map();
+    for (const item of items) {
+      const labels = [item, ...item.querySelectorAll('img, [aria-label], [data-e2e-reaction-emoji]')]
+        .map((n) => n.getAttribute('aria-label') || n.getAttribute('alt') || '')
+        .join(' ');
+      const emoji = parseReactions(`${labels} ${item.innerText || ''}`)[0]?.emoji;
+      if (!emoji) continue;
+      const described = [item, ...item.querySelectorAll('[aria-describedby]')].map(describedText).filter(Boolean).join(', ');
+      const from = namesIn(described);
+      if (/\byou\b/i.test(described)) from.push('You');
+      const digits = ((item.innerText || '').match(/\d+/) || [])[0];
+      const count = parseInt(digits, 10) || Math.max(1, from.length);
+      const prev = merged.get(emoji);
+      if (prev) {
+        prev.count += count;
+        prev.from = [...new Set([...prev.from, ...from])];
+      } else {
+        merged.set(emoji, { emoji, count, from });
+      }
+    }
+    return [...merged.values()];
+  }
+
   function reactionsOf(el, wrapperSelector) {
     const node = reactionsElement(el, wrapperSelector);
     if (!node) return [];
+    const fromItems = reactionsFromItems(node);
+    if (fromItems.length) return fromItems;
     const labels = reactionLabels(node);
     // Prefer visible text; fall back to accessibility labels ("❤️ reaction from Alice").
     let reactions = parseReactions(node.innerText || node.textContent);
@@ -517,14 +568,58 @@
     return lines;
   }
 
-  function diagnose() {
+  /** Names and sizes of the page's IndexedDB stores (no contents), to judge reading Google's cache. */
+  async function indexedDBSummary() {
+    if (!indexedDB.databases) return 'indexedDB.databases() unsupported';
+    const out = [];
+    for (const info of await indexedDB.databases()) {
+      const summary = { name: info.name, version: info.version, stores: {} };
+      try {
+        const db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open(info.name);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+          setTimeout(() => reject(new Error('timeout')), 2000);
+        });
+        for (const store of db.objectStoreNames) {
+          summary.stores[store] = await new Promise((resolve) => {
+            try {
+              const req = db.transaction(store, 'readonly').objectStore(store).count();
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => resolve('?');
+            } catch (_) {
+              resolve('?');
+            }
+          });
+        }
+        db.close();
+      } catch (e) {
+        summary.error = e.message;
+      }
+      out.push(summary);
+    }
+    return out;
+  }
+
+  async function diagnose() {
     const composeRoot =
       document.querySelector('mws-message-compose') ||
       (q(document, SEL.composeInput) || {}).parentElement?.parentElement ||
       document.querySelector('footer, form');
+    let idb;
+    try {
+      idb = await indexedDBSummary();
+    } catch (e) {
+      idb = `failed: ${e.message}`;
+    }
+    const mask = (l) => l.replace(/\b\p{Lu}[\p{L}'’-]*/gu, (w) => 'X' + 'x'.repeat(Math.max(0, w.length - 1)));
     return JSON.stringify(
       {
         url: location.href,
+        indexedDB: idb,
+        reactionTooltips: [...document.querySelectorAll('mw-message-reactions-display [aria-describedby]')]
+          .slice(0, 6)
+          .map((n) => mask(describedText(n)) || '(empty)'),
         phase: phase(),
         currentConversationId: currentConversationId(),
         userAgent: navigator.userAgent,
@@ -550,8 +645,14 @@
         unread: (() => {
           const convs = scrapeConversations();
           const item = q(document, SEL.conversationItem);
+          const values = {};
+          for (const a of document.querySelectorAll('[data-e2e-is-unread]')) {
+            const v = a.getAttribute('data-e2e-is-unread');
+            values[v] = (values[v] || 0) + 1;
+          }
           return {
             source: unreadSource,
+            attributeValues: values,
             count: convs.filter((c) => c.unread).length,
             snippetWeights: qa(document, SEL.conversationItem)
               .slice(0, 12)
@@ -949,6 +1050,14 @@
     return false;
   }
 
+  /** Leave the open conversation (so Google doesn't mark new messages read). */
+  function closeConversation() {
+    if (!currentConversationId()) return true;
+    navigate('/web/conversations');
+    schedule();
+    return true;
+  }
+
   window.__relay = {
     version: 2,
     selectors: SEL,
@@ -959,6 +1068,7 @@
     sendMessage: command('sendMessage', ['composeInput', 'sendButton'], sendMessage),
     sendTarget,
     sendState,
+    closeConversation,
     attachFiles: command('attachFiles', ['fileInput'], attachFiles),
     startConversation: command('startConversation', ['startChat', 'contactInput', 'contactSuggestion'], startConversation),
     fetchImage,

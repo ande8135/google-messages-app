@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.playSound) private var playSound = true
     @AppStorage(Prefs.showMenuBarExtra) private var showMenuBarExtra = true
     @AppStorage(Prefs.webTheme) private var webTheme = true
+    @AppStorage(Prefs.keepLocalCopy) private var keepLocalCopy = true
 
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var confirmSignOut = false
@@ -43,6 +44,11 @@ struct SettingsView: View {
                         }
                     }
                 Toggle("Show in menu bar", isOn: $showMenuBarExtra)
+                Toggle("Keep a local copy of recent messages", isOn: $keepLocalCopy)
+                    .onChange(of: keepLocalCopy) { _, enabled in
+                        if !enabled { store.clearLocalCopy() }
+                    }
+                    .help("Shows conversations instantly while Google Messages loads them from your phone. Stored only on this Mac.")
                 Toggle("Mac styling for Google Messages Web", isOn: $webTheme)
                     .onChange(of: webTheme) { _, enabled in store.bridge.setWebTheme(enabled: enabled) }
             }

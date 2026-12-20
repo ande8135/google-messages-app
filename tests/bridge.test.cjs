@@ -243,7 +243,9 @@ test('reads reactions on messages', async () => {
   assert.deepEqual(msgs.find((m) => m.text === 'Hi there').reactions, []);
   const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
   assert.deepEqual(report.reactionsFound, ['❤️×2 👍×1']);
-  assert.deepEqual(report.reactionLabels, ['Xxxx Xxxxxxx, Xxx reacted with ❤️', 'Xxx reacted with 👍']);
+  assert.deepEqual(report.reactionLabels, ['❤️', '👍']);
+  assert.deepEqual(report.reactionTooltips, ['Xxxx Xxxxxxx, Xxx', 'Xxx']);
+  assert.ok(Array.isArray(report.indexedDB) || typeof report.indexedDB === 'string');
   await page.close();
 });
 
@@ -310,5 +312,17 @@ test('detects unread conversations from bold snippets when there is no unread ma
   assert.equal(convs.find((c) => c.id === '202').unread, false);
   const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
   assert.equal(report.unread.source, 'font-weight');
+  await page.close();
+});
+
+test('closeConversation leaves the open conversation so new messages stay unread', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('202'));
+  await page.evaluate(() => window.__relay.closeConversation());
+  await page.evaluate(() => window.simulateIncoming('202', 'While you were away'));
+  await settle();
+  const grace = latest('conversations').find((c) => c.id === '202');
+  assert.equal(grace.unread, true);
+  assert.equal(latest('thread').conversationId, null);
   await page.close();
 });
