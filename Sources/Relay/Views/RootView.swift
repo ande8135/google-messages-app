@@ -64,7 +64,9 @@ struct MainSplitView: View {
                 .navigationSplitViewColumnWidth(min: 260, ideal: 320, max: 440)
         } detail: {
             ZStack(alignment: .top) {
-                if let conversation = store.selectedConversation {
+                if store.newMessage != nil {
+                    NewMessageView()
+                } else if let conversation = store.selectedConversation {
                     ConversationView(conversation: conversation)
                         .id(conversation.id)
                 } else {

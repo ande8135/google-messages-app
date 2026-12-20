@@ -4,7 +4,6 @@ struct NewConversationSheet: View {
     @Environment(MessagesStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var recipient = ""
-    @State private var isWorking = false
     @FocusState private var isFocused: Bool
 
     private var matches: [Conversation] {
@@ -31,7 +30,6 @@ struct NewConversationSheet: View {
                     .textFieldStyle(.plain)
                     .focused($isFocused)
                     .onSubmit(start)
-                    .disabled(isWorking)
             }
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.6)))
@@ -58,16 +56,12 @@ struct NewConversationSheet: View {
             }
 
             HStack {
-                if isWorking {
-                    ProgressView().controlSize(.small)
-                    Text("Starting conversation…").font(.callout).foregroundStyle(.secondary)
-                }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Start", action: start)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(recipient.trimmingCharacters(in: .whitespaces).isEmpty || isWorking)
+                    .disabled(recipient.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(20)
@@ -84,17 +78,9 @@ struct NewConversationSheet: View {
 
     private func start() {
         let value = recipient.trimmingCharacters(in: .whitespaces)
-        guard !value.isEmpty, !isWorking else { return }
-        if let exact = matches.first(where: { $0.name.caseInsensitiveCompare(value) == .orderedSame }) {
-            store.select(exact.id)
-            dismiss()
-            return
-        }
-        isWorking = true
-        Task {
-            let ok = await store.startConversation(with: value)
-            isWorking = false
-            if ok { dismiss() }
-        }
+        guard !value.isEmpty else { return }
+        // Nothing is created in Google Messages until the message is sent.
+        store.beginNewMessage(to: value)
+        dismiss()
     }
 }

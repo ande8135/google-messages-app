@@ -67,3 +67,21 @@ final class SMSLinkTests: XCTestCase {
         XCTAssertNil(parse("https://example.com"))
     }
 }
+
+final class RecipientMatchTests: XCTestCase {
+    func testPhoneNumbersMatchAcrossFormats() {
+        XCTAssertTrue(RecipientMatch.matches("+12512999320", conversationName: "(251) 299-9320"))
+        XCTAssertTrue(RecipientMatch.matches("251-299-9320", conversationName: "+1 251 299 9320"))
+        XCTAssertFalse(RecipientMatch.matches("+12512999321", conversationName: "(251) 299-9320"))
+    }
+
+    func testNamesMatchExactlyIgnoringCase() {
+        XCTAssertTrue(RecipientMatch.matches("ada lovelace", conversationName: "Ada Lovelace"))
+        XCTAssertFalse(RecipientMatch.matches("Ada", conversationName: "Ada Lovelace"))
+    }
+
+    func testShortNumbersAndGroupsDoNotMatchByDigits() {
+        XCTAssertFalse(RecipientMatch.matches("12345", conversationName: "12345 Main St"))
+        XCTAssertFalse(RecipientMatch.matches("+12512999320", conversationName: "Ada, (251) 299-9320"))
+    }
+}

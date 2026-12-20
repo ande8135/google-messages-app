@@ -274,7 +274,10 @@ final class MessagesStore {
     @ObservationIgnored private var selectTask: Task<Void, Never>?
 
     func select(_ id: String?) {
-        if let id { applyPendingShare(to: id) }
+        if let id {
+            newMessage = nil
+            applyPendingShare(to: id)
+        }
         guard id != selectedID else { return }
         pendingOpen = nil
         scheduleSave()
@@ -409,6 +412,50 @@ final class MessagesStore {
 
     var pendingShare: IncomingShare?
 
+    // MARK: - New messages (nothing exists in Google until you send)
+
+    /// A message to someone with no conversation yet. Google Messages creates a
+    /// conversation the moment one is started, even unsent, so Relay waits until you send.
+    struct NewMessageDraft {
+        var recipient: String
+        var text = ""
+        var files: [URL] = []
+    }
+
+    var newMessage: NewMessageDraft?
+    private(set) var isStartingNew = false
+
+    /// Opens the existing conversation with `recipient`, or a blank new message to them.
+    func beginNewMessage(to recipient: String) {
+        let recipient = recipient.trimmingCharacters(in: .whitespaces)
+        guard !recipient.isEmpty else { return }
+        if let existing = conversations.first(where: { RecipientMatch.matches(recipient, conversationName: $0.name) }) {
+            select(existing.id)
+            return
+        }
+        let share = pendingShare
+        pendingShare = nil
+        select(nil)
+        showWebInterface = false
+        newMessage = NewMessageDraft(recipient: recipient, text: share?.text ?? "", files: share?.files ?? [])
+    }
+
+    func discardNewMessage() {
+        newMessage = nil
+    }
+
+    func sendNewMessage() async {
+        guard let draft = newMessage, !isStartingNew else { return }
+        let text = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !draft.files.isEmpty else { return }
+        isStartingNew = true
+        defer { isStartingNew = false }
+        guard await startConversation(with: draft.recipient), let id = selectedID else { return }
+        newMessage = nil
+        if !draft.files.isEmpty { await attach(draft.files, to: id) }
+        if !(await send(text, to: id)), !text.isEmpty { drafts[id] = text }
+    }
+
     /// Brings Relay forward. With a recipient the conversation is opened (or started)
     /// straight away; without one the New Message sheet asks who it is for.
     func receive(_ share: IncomingShare, recipient: String? = nil) {
@@ -418,7 +465,7 @@ final class MessagesStore {
         NSApp.activate()
         pendingShare = share
         if let recipient, !recipient.isEmpty {
-            Task { _ = await startConversation(with: recipient) }
+            beginNewMessage(to: recipient)
         } else if share.text.isEmpty && share.files.isEmpty {
             pendingShare = nil
         } else {

@@ -92,3 +92,25 @@ enum SMSLink {
         return Parsed(recipient: recipient, body: cleanBody)
     }
 }
+
+/// Whether a typed or linked recipient is an existing conversation.
+enum RecipientMatch {
+    private static let phoneCharacters = CharacterSet(charactersIn: "+0123456789-(). ")
+
+    static func isPhoneLike(_ text: String) -> Bool {
+        !text.isEmpty && text.unicodeScalars.allSatisfy { phoneCharacters.contains($0) }
+    }
+
+    private static func digits(_ text: String) -> String { text.filter(\.isNumber) }
+
+    /// Phone numbers match on their last ten digits (so "+1 (251) 299-9320" finds "251-299-9320");
+    /// names match exactly, ignoring case.
+    static func matches(_ recipient: String, conversationName: String) -> Bool {
+        let recipient = recipient.trimmingCharacters(in: .whitespaces)
+        if isPhoneLike(recipient), isPhoneLike(conversationName) {
+            let a = digits(recipient), b = digits(conversationName)
+            return a.count >= 7 && b.count >= 7 && a.suffix(10) == b.suffix(10)
+        }
+        return recipient.caseInsensitiveCompare(conversationName.trimmingCharacters(in: .whitespaces)) == .orderedSame
+    }
+}
