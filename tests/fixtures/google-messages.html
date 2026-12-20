@@ -18,7 +18,12 @@
         ] },
         { id: 'm3', out: false, text: 'Lunch tomorrow?' },
       ]},
-      '202': { name: 'Grace Hopper', unread: false, msgs: [{ id: 'g1', out: true, text: 'See you soon' }] },
+      '202': { name: 'Grace Hopper', unread: false, msgs: [
+        { id: 'e1', out: false, text: '', bigEmoji: '🙃' },
+        { id: 'e0', out: false, text: '', lottie: 'https://fonts.gstatic.com/s/e/notoemoji/latest/1f60d/lottie.json' },
+        { id: 'e2', out: false, text: 'Mixed <img aria-label="😀" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="16" height="16"> text' },
+        { id: 'g1', out: true, text: 'See you soon' },
+      ] },
       // Group chat. Names come from the avatar on the last message of a run (Alice)
       // or from the accessibility label (Bob), the two layouts senderOf() handles.
       '404': { name: 'Alice, Bob', group: true, unread: false, msgs: [
@@ -54,6 +59,8 @@
           ${c.msgs.map((x) => `
             <mws-message-wrapper msg-id="${x.id}" is-outgoing="${x.out}">
               ${x.avatar ? `<mws-avatar><img alt="${x.avatar}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></mws-avatar>` : ''}
+              ${x.lottie ? `<mws-message-part-router><mws-lottie-animation data-src="${x.lottie}"></mws-lottie-animation></mws-message-part-router>` : ''}
+              ${x.bigEmoji ? `<mws-message-part-router><img aria-label="${x.bigEmoji}" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="64" height="64"></mws-message-part-router>` : ''}
               <mws-text-message-part ${x.aria ? `aria-label="${x.aria}"` : ''}><div class="text-msg-content">${x.text}</div></mws-text-message-part>
               ${x.img ? `<mws-image-message-part><img src="${x.img}">${x.brokenImg ? '<img src="blob:https://messages.google.com/revoked">' : ''}</mws-image-message-part>` : ''}
               ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}

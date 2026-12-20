@@ -120,6 +120,15 @@ test('attaches files by pasting into the composer', async () => {
   await page.close();
 });
 
+test('shows emoji that Google draws as pictures', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('202'));
+  await settle();
+  const texts = latest('thread').messages.filter((m) => m.kind === 'message').map((m) => m.text);
+  assert.deepEqual(texts, ['🙃', '😍', 'Mixed 😀 text', 'See you soon']);
+  await page.close();
+});
+
 test('removes a pending attachment from the composer', async () => {
   await load();
   const b64 = Buffer.from('hi').toString('base64');

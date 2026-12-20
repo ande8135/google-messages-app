@@ -105,6 +105,64 @@
   };
   const clean = (s) => (s || '').replace(/[\u200b-\u200f\u202a-\u202e]/g, '').replace(/[ \t]+/g, ' ').trim();
   const textOf = (el) => clean(el ? el.innerText ?? el.textContent : '');
+  /** Emoji that Google draws as pictures (big lone emoji, some inline ones) carry the character in their label. */
+  const EMOJI_IMG = 'img[data-is-emoji], img.emoji, img[alt][src*="emoji"]';
+  const emojiLabel = (img) => img.getAttribute('aria-label') || img.getAttribute('alt') || '';
+  const inReactions = (el) => !!el.closest('mw-message-reactions-display, mws-message-reactions-display, [data-e2e-reactions]');
+
+  /** Text of a message part with picture-emoji turned back into characters. */
+  function textWithEmoji(el) {
+    if (!el) return '';
+    const emoji = [...el.querySelectorAll(EMOJI_IMG)].filter((i) => emojiLabel(i) && !inReactions(i));
+    if (!emoji.length) return textOf(el);
+    const copy = el.cloneNode(true);
+    const copies = [...copy.querySelectorAll(EMOJI_IMG)].filter((i) => emojiLabel(i) && !inReactions(i));
+    for (const img of copies) img.replaceWith(copy.ownerDocument.createTextNode(emojiLabel(img)));
+    return clean(copy.textContent);
+  }
+
+  const PICTOGRAPH = /\p{Extended_Pictographic}(?:\u200d\p{Extended_Pictographic}|[\ufe0f\u{1f3fb}-\u{1f3ff}])*/gu;
+
+  /**
+   * Animated emoji (Lottie): the character may sit in a label, or only in the
+   * animation's URL (".../notoemoji/latest/1f643/lottie.json" = U+1F643).
+   */
+  function lottieEmoji(el) {
+    for (const lottie of el.querySelectorAll('mws-lottie-animation, [class*="lottie"]')) {
+      if (inReactions(lottie)) continue;
+      const chain = [];
+      for (let n = lottie; n && n !== el.parentElement; n = n.parentElement) chain.push(n);
+      for (const node of chain) {
+        for (const attr of node.attributes) {
+          const direct = attr.value.match(PICTOGRAPH);
+          if (direct) return direct.join('');
+          const code = attr.value.match(/(?:^|[\/_=])((?:u?[0-9a-f]{4,6})(?:[-_]u?[0-9a-f]{4,6})*)(?=[\/.?]|$)/i);
+          if (code && /(?:emoji|lottie|gstatic)/i.test(attr.value)) {
+            const chars = code[1].split(/[-_]/).map((h) => parseInt(h.replace(/^u/i, ''), 16));
+            if (chars.every((c) => c >= 0x00a9 && c <= 0x1faff)) return String.fromCodePoint(...chars);
+          }
+        }
+      }
+    }
+    // Last resort: an emoji in the message's own accessibility labels (after "<name> said").
+    for (const node of el.querySelectorAll('[aria-label]')) {
+      if (inReactions(node)) continue;
+      const found = node.getAttribute('aria-label').match(PICTOGRAPH);
+      if (found) return found.join('');
+    }
+    return el.querySelector('mws-lottie-animation') ? 'Animated emoji' : '';
+  }
+
+  /** Emoji pictures anywhere in a message (outside reactions), for messages with no text part at all. */
+  function emojiOnlyText(el) {
+    return clean(
+      [...el.querySelectorAll(EMOJI_IMG)]
+        .filter((i) => !inReactions(i) && !i.closest('mws-avatar'))
+        .map(emojiLabel)
+        .join('')
+    );
+  }
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const waitFor = async (fn, timeout = 8000, interval = 80) => {
     const t0 = Date.now();
@@ -458,6 +516,7 @@
 
   let lastSenderSources = [];
   let lastTimeSources = [];
+  let lastSkipped = [];
 
   function scrapeThread() {
     const conversationId = currentConversationId();
@@ -469,6 +528,7 @@
     const selector = [...SEL.messageWrapper, ...SEL.separator].join(',');
     const messages = [];
     lastTimeSources = [];
+    lastSkipped = [];
     const senders = new Map();
     const used = new Set();
     let index = 0;
@@ -488,9 +548,17 @@
         continue;
       }
 
-      const parts = qa(el, SEL.messageText).map(textOf).filter(Boolean);
+      let parts = qa(el, SEL.messageText).map(textWithEmoji).filter(Boolean);
       const images = imagesOf(el);
-      if (!parts.length && !images.length) continue;
+      if (!parts.length && !images.length) {
+        // Big lone emoji are drawn as pictures rather than text.
+        const emoji = emojiOnlyText(el) || lottieEmoji(el);
+        if (emoji) parts = [emoji];
+      }
+      if (!parts.length && !images.length) {
+        lastSkipped.push(el);
+        continue;
+      }
 
       const outgoing = isOutgoing(el);
       const sender = outgoing ? null : senderOf(el);
@@ -733,6 +801,23 @@
           previews: attachmentPreviews().map((el) => outline(el, 0, 2)),
           removeButtons: attachmentRemoveButtons().map((b) => b.getAttribute('aria-label') || b.className || '?'),
         },
+        lottie: [...document.querySelectorAll('mws-lottie-animation')].slice(-2).map((n) => {
+          const attrs = [];
+          for (let el = n, depth = 0; el && depth < 4; el = el.parentElement, depth++) {
+            for (const a of el.attributes) {
+              if (a.name === 'class' || a.name === 'style') continue;
+              attrs.push(`${el.localName}[${a.name}]=${a.value.slice(0, 90)}`);
+            }
+          }
+          return attrs;
+        }),
+        skippedMessages: (() => {
+          scrapeThread();
+          return {
+            count: lastSkipped.length,
+            outlines: lastSkipped.slice(-2).map((el) => outline(el, 0, 8, [], false)),
+          };
+        })(),
         messageTimes: (() => {
           const thread = scrapeThread();
           const counts = {};
