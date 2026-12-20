@@ -26,7 +26,8 @@ enum Log {
     private static let verbose = UserDefaults.standard.bool(forKey: "verboseLog")
     private static let maxFileSize: UInt64 = 2 * 1024 * 1024
 
-    private static let timestampFormatter: ISO8601DateFormatter = {
+    /// ISO8601DateFormatter is documented as thread-safe; it just isn't marked Sendable.
+    nonisolated(unsafe) private static let timestampFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
