@@ -117,6 +117,10 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    func removeAll() {
+        center?.removeAllDeliveredNotifications()
+    }
+
     /// Removes delivered notifications for a conversation once it has been read.
     func clear(conversationID: String) {
         guard let center else { return }

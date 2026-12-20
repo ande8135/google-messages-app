@@ -594,14 +594,21 @@
     };
   }
 
+  // When nobody is looking at the thread (window closed or app in the background)
+  // only the conversation list is read: that is all alerts and the badge need.
+  // Reading the thread forces layout, so skipping it saves most of the idle CPU.
+  let observeThread = true;
+
   function snapshot() {
     const p = phase();
     const banner = textOf(q(document, SEL.banner)).slice(0, 200);
-    return {
+    const snap = {
       phase: { phase: p, banner },
       conversations: p === 'ready' ? scrapeConversations() : [],
-      thread: p === 'ready' ? scrapeThread() : { conversationId: null, title: null, messages: [], canSend: false, typing: false },
     };
+    if (p !== 'ready') snap.thread = { conversationId: null, title: null, messages: [], canSend: false, typing: false };
+    else if (observeThread) snap.thread = scrapeThread();
+    return snap;
   }
 
   // ---------- Change detection (only post what changed) ----------
@@ -609,6 +616,7 @@
   function flush() {
     const snap = snapshot();
     for (const key of ['phase', 'conversations', 'thread']) {
+      if (!(key in snap)) continue;
       const json = JSON.stringify(snap[key]);
       if (json !== last[key]) {
         last[key] = json;
@@ -619,11 +627,23 @@
   let timer = null;
   const schedule = () => {
     if (timer) return;
+    // Busy and quick while the thread is on screen; relaxed in the background.
     timer = setTimeout(() => {
       timer = null;
       flush();
-    }, 120);
+    }, observeThread ? 120 : 1000);
   };
+  /** Native side: whether the open thread should be read and reported. */
+  function setObserveThread(on) {
+    on = !!on;
+    if (on === observeThread) return true;
+    observeThread = on;
+    if (on) {
+      delete last.thread; // re-send the thread when it comes back into view
+      flush();
+    }
+    return true;
+  }
   new MutationObserver(schedule).observe(document.documentElement, {
     subtree: true,
     childList: true,
@@ -1519,6 +1539,19 @@
   }
 
   async function fetchImage(src) {
+    // Only images Google itself shows: never an arbitrary URL fetched with the session's cookies.
+    let url;
+    try {
+      url = new URL(src, location.href);
+    } catch (_) {
+      throw new Error('Not an image URL');
+    }
+    const host = url.hostname;
+    const okHost =
+      url.protocol === 'blob:' ||
+      (url.protocol === 'https:' &&
+        (host === 'messages.google.com' || host.endsWith('.googleusercontent.com') || host.endsWith('.gstatic.com') || host.endsWith('.google.com')));
+    if (!okHost) throw new Error('Refusing to fetch a non-Google image URL');
     const res = await fetch(src, { credentials: 'include' });
     const blob = await res.blob();
     return await new Promise((resolve, reject) => {
@@ -1574,6 +1607,7 @@
     startConversation: command('startConversation', ['startChat', 'contactInput', 'contactSuggestion'], startConversation),
     fetchImage,
     loadOlder,
+    setObserveThread,
   };
 
   log('info', `bridge loaded on ${location.pathname} (phase=${phase()})`);

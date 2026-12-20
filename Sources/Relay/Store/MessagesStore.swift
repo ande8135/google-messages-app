@@ -46,6 +46,8 @@ final class MessagesStore {
 
     init() {
         Prefs.registerDefaults()
+        imageCache.totalCostLimit = 150 * 1024 * 1024
+        TempFiles.clear()
         if Prefs.bool(Prefs.keepLocalCopy), let cached = MessageCache.load() {
             conversations = cached.conversations
             threadCache = cached.threads
@@ -63,7 +65,11 @@ final class MessagesStore {
             Task { await self?.send(text, to: id) }
         }
         notifications.onMarkRead = { [weak self] id in
-            Task { await self?.bridge.openConversation(id) }
+            Task {
+                await self?.bridge.openConversation(id)
+                // Let Google record the read, then leave again so later messages aren't marked read unseen.
+                self?.parkIfAway(after: .seconds(2))
+            }
         }
         notifications.setUp()
     }
@@ -144,26 +150,36 @@ final class MessagesStore {
 
     private var isLooking: Bool { isAppActive && isWindowOpen && !showsWeb }
 
+    /// The open thread is only read from Google's page while Relay is on screen.
+    /// In the background only the conversation list is (it's all alerts need).
+    private func updateThreadObservation() {
+        bridge.setObservingThread(isAppActive && isWindowOpen)
+    }
+
     func appDidBecomeActive() {
         isAppActive = true
+        updateThreadObservation()
         unparkIfLooking()
         markSeenAndRefreshBadge()
     }
 
     func appDidResignActive() {
         isAppActive = false
+        updateThreadObservation()
         markSeenAndRefreshBadge()
         parkIfAway(after: .seconds(2))
     }
 
     func windowDidOpen() {
         isWindowOpen = true
+        updateThreadObservation()
         unparkIfLooking()
         markSeenAndRefreshBadge()
     }
 
     func windowDidClose() {
         isWindowOpen = false
+        updateThreadObservation()
         markSeenAndRefreshBadge()
         parkIfAway()
     }
@@ -198,18 +214,38 @@ final class MessagesStore {
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
+    /// The running store, so app termination can flush the local copy.
+    static private(set) var current: MessagesStore?
+
+    static func makeShared() -> MessagesStore {
+        let store = MessagesStore()
+        current = store
+        return store
+    }
+
+    /// Writes the local copy immediately (on quit) instead of after the usual delay.
+    func saveNow() {
+        guard Prefs.bool(Prefs.keepLocalCopy), !conversations.isEmpty else { return }
+        saveTask?.cancel()
+        MessageCache.save(snapshotForCache())
+    }
+
+    private func snapshotForCache() -> MessageCacheFile {
+        let recent = conversations.prefix(MessageCache.maxThreads).map(\.id)
+        var threads: [String: [Message]] = [:]
+        for id in recent {
+            if let messages = threadCache[id] { threads[id] = Array(messages.suffix(MessageCache.maxMessagesPerThread)) }
+        }
+        return MessageCacheFile(conversations: conversations, threads: threads)
+    }
+
     private func scheduleSave() {
         guard Prefs.bool(Prefs.keepLocalCopy) else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
-            let recent = self.conversations.prefix(MessageCache.maxThreads).map(\.id)
-            var threads: [String: [Message]] = [:]
-            for id in recent {
-                if let messages = self.threadCache[id] { threads[id] = Array(messages.suffix(MessageCache.maxMessagesPerThread)) }
-            }
-            let file = MessageCacheFile(conversations: self.conversations, threads: threads)
+            let file = self.snapshotForCache()
             await Task.detached(priority: .utility) { MessageCache.save(file) }.value
         }
     }
@@ -366,7 +402,7 @@ final class MessagesStore {
     func image(for source: String) async -> NSImage? {
         if let cached = imageCache.object(forKey: source as NSString) { return cached }
         guard let data = await bridge.imageData(for: source), let image = NSImage(data: data) else { return nil }
-        imageCache.setObject(image, forKey: source as NSString)
+        imageCache.setObject(image, forKey: source as NSString, cost: data.count)
         return image
     }
 
@@ -429,7 +465,7 @@ final class MessagesStore {
     func openImage(_ source: String) async {
         guard let data = await bridge.imageData(for: source) else { return }
         let ext = Self.fileExtension(for: data)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Relay-\(UUID().uuidString).\(ext)")
+        let url = TempFiles.directory.appendingPathComponent("Photo-\(UUID().uuidString).\(ext)")
         do {
             try data.write(to: url)
             NSWorkspace.shared.open(url)
@@ -442,6 +478,16 @@ final class MessagesStore {
 
     func signOut() async {
         clearLocalCopy()
+        TempFiles.clear()
+        Log.clearFiles()
+        notifications.removeAll()
+        seenSnippets = [:]
+        threadCache = [:]
+        pendingSends = [:]
+        drafts = [:]
+        pendingAttachments = [:]
+        loadTimings = []
+        NSApp.dockTile.badgeLabel = nil
         conversations = []
         thread = .empty
         selectedID = nil
@@ -538,4 +584,18 @@ struct ImageViewerState: Equatable {
     var current: String { sources[index] }
     var hasPrevious: Bool { index > 0 }
     var hasNext: Bool { index < sources.count - 1 }
+}
+
+
+/// Photos opened in other apps (Preview) are written here, and cleared on launch and when unpairing.
+enum TempFiles {
+    static var directory: URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("RelayPhotos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return url
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("RelayPhotos", isDirectory: true))
+    }
 }

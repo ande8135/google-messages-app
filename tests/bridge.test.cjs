@@ -384,3 +384,27 @@ test('closeConversation leaves the open conversation so new messages stay unread
   assert.equal(latest('thread').conversationId, null);
   await page.close();
 });
+
+test('thread is not read in the background and comes back when watched again', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('202'));
+  await settle();
+  await page.evaluate(() => window.__relay.setObserveThread(false));
+  events.length = 0;
+  await page.evaluate(() => window.simulateIncoming('202', 'Background message'));
+  await page.waitForTimeout(1400);
+  assert.equal(events.filter((e) => e.type === 'thread').length, 0);
+  assert.ok(events.some((e) => e.type === 'conversations'));
+  await page.evaluate(() => window.__relay.setObserveThread(true));
+  await settle();
+  const thread = latest('thread');
+  assert.ok(thread.messages.some((m) => m.text === 'Background message'));
+  await page.close();
+});
+
+test('fetchImage refuses non-Google URLs', async () => {
+  await load();
+  const err = await page.evaluate(() => window.__relay.fetchImage('https://example.com/a.png').then(() => null, (e) => e.message));
+  assert.match(err, /non-Google/);
+  await page.close();
+});

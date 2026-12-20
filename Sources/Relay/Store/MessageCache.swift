@@ -36,8 +36,12 @@ enum MessageCache {
     static func save(_ file: MessageCacheFile) {
         do {
             let dir = fileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
             let data = try JSONEncoder().encode(file)
+            // Atomic writes go through a temp file; tighten the umask so it is never group/world readable.
+            let previous = umask(0o077)
+            defer { umask(previous) }
             try data.write(to: fileURL, options: [.atomic])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         } catch {

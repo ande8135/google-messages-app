@@ -23,6 +23,7 @@ enum Log {
 
     private static let logger = Logger(subsystem: subsystem, category: "app")
     private static let queue = DispatchQueue(label: "relay.log.file", qos: .utility)
+    private static let verbose = UserDefaults.standard.bool(forKey: "verboseLog")
     private static let maxFileSize: UInt64 = 2 * 1024 * 1024
 
     private static let timestampFormatter: ISO8601DateFormatter = {
@@ -41,6 +42,9 @@ enum Log {
         case .info: logger.info("[\(category, privacy: .public)] \(message, privacy: .public)")
         case .error: logger.error("[\(category, privacy: .public)] \(message, privacy: .public)")
         }
+        // Chatty debug lines stay in the unified log; the file only gets them when asked
+        // (`defaults write app.relay.messages verboseLog -bool YES`).
+        if level == .debug, !verbose { return }
         let line = "\(timestampFormatter.string(from: Date())) \(level.rawValue) [\(category)] \(message)\n"
         queue.async { append(line) }
     }
@@ -76,6 +80,15 @@ enum Log {
         queue.sync {} // let pending writes land first
         guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return "No log file yet." }
         return text.split(separator: "\n", omittingEmptySubsequences: true).suffix(count).joined(separator: "\n")
+    }
+
+    /// Deletes the log files (Unpair).
+    static func clearFiles() {
+        queue.async {
+            let fm = FileManager.default
+            try? fm.removeItem(at: fileURL)
+            try? fm.removeItem(at: fileURL.deletingPathExtension().appendingPathExtension("1.log"))
+        }
     }
 
     static func openLogFile() {

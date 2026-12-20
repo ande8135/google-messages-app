@@ -53,7 +53,14 @@ final class MessagesBridge: NSObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
-        webView.isInspectable = true // Safari ▸ Develop ▸ <Mac> ▸ Relay, for fixing selectors
+        // The Web Inspector can see the signed-in session, so it is off in release
+        // builds. To fix selectors: `defaults write app.relay.messages allowWebInspector -bool YES`,
+        // relaunch, then Safari ▸ Develop ▸ <Mac> ▸ Relay.
+        #if DEBUG
+        webView.isInspectable = true
+        #else
+        webView.isInspectable = UserDefaults.standard.bool(forKey: "allowWebInspector")
+        #endif
         webView.load(URLRequest(url: Self.homeURL))
     }
 
@@ -331,6 +338,12 @@ final class MessagesBridge: NSObject {
         return Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...]))
     }
 
+    /// Tells the page whether to read and report the open thread. With no window on
+    /// screen only the conversation list is read, which is far cheaper.
+    func setObservingThread(_ on: Bool) {
+        webView.evaluateJavaScript("window.__relay && window.__relay.setObserveThread && window.__relay.setObserveThread(\(on));")
+    }
+
     func loadOlderMessages() {
         webView.evaluateJavaScript("window.__relay && window.__relay.loadOlder && window.__relay.loadOlder();")
     }
@@ -489,10 +502,30 @@ final class MessagesBridge: NSObject {
         }
     }
 
-    private static func isGoogleHost(_ url: URL?) -> Bool {
-        guard let host = url?.host?.lowercased() else { return false }
+    /// Pages that may be shown in the signed-in web view: Google Messages and Google sign-in.
+    private static let appHosts: Set<String> = [
+        "messages.google.com", "accounts.google.com", "accounts.youtube.com", "myaccount.google.com",
+    ]
+
+    private static func isAppPage(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        return appHosts.contains(host)
+    }
+
+    /// Other Google sign-in/consent pages reached by redirects while signing in.
+    /// (`googleusercontent.com`, which serves user content, is deliberately not included.)
+    private static func isGoogleSignInHost(_ url: URL?) -> Bool {
+        guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
         return host == "google.com" || host.hasSuffix(".google.com")
-            || host.hasSuffix(".gstatic.com") || host.hasSuffix(".googleusercontent.com")
+    }
+
+    /// Opens a link in the default browser, for schemes that are safe to hand to the system.
+    private static func openExternally(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto", "tel", "sms"].contains(scheme) else {
+            Log.error("Blocked a link with scheme \(url.scheme ?? "none")", category: "web")
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 }
 
@@ -503,14 +536,20 @@ extension MessagesBridge: WKNavigationDelegate {
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
-        // Links people send each other open in the default browser.
-        if navigationAction.navigationType == .linkActivated,
-           let url = navigationAction.request.url,
-           !Self.isGoogleHost(url) {
-            NSWorkspace.shared.open(url)
+        guard navigationAction.targetFrame?.isMainFrame ?? true else { return .allow }
+        guard let url = navigationAction.request.url else { return .cancel }
+        if url.scheme == "about" { return .allow }
+        // Clicked links (which can come from anyone texting you) only stay in the app
+        // if they go to Messages or sign-in; everything else opens in the browser.
+        if navigationAction.navigationType == .linkActivated {
+            if Self.isAppPage(url) { return .allow }
+            Self.openExternally(url)
             return .cancel
         }
-        return .allow
+        // Redirects and scripted navigations: Google sign-in may hop between Google hosts, nothing else.
+        if Self.isAppPage(url) || Self.isGoogleSignInHost(url) { return .allow }
+        Log.error("Blocked a navigation of the web view to \(url.host ?? "?")", category: "web")
+        return .cancel
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -542,7 +581,7 @@ extension MessagesBridge: WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         if let url = navigationAction.request.url {
-            if Self.isGoogleHost(url) { webView.load(navigationAction.request) } else { NSWorkspace.shared.open(url) }
+            if Self.isAppPage(url) { webView.load(navigationAction.request) } else { Self.openExternally(url) }
         }
         return nil
     }
@@ -572,6 +611,15 @@ private final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Only the Google Messages page itself may talk to Relay: not a subframe,
+        // and not any other site the web view might have been steered to.
+        guard message.frameInfo.isMainFrame,
+              message.frameInfo.securityOrigin.protocol == "https",
+              message.frameInfo.securityOrigin.host == "messages.google.com" || message.frameInfo.securityOrigin.host == "accounts.google.com"
+        else {
+            Log.error("Ignored a bridge message from \(message.frameInfo.securityOrigin.host) (main frame: \(message.frameInfo.isMainFrame))", category: "bridge")
+            return
+        }
         target?.handle(message.body)
     }
 }
