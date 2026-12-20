@@ -27,13 +27,16 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     var status: String?
     var timestamp: String?
     var images: [String]
+    /// When it was sent, e.g. "7:13 PM", and the day when Google gives one.
+    var time: String? = nil
+    var day: String? = nil
     /// Emoji reactions shown on the message (optional: older payloads may omit it).
     var reactions: [Reaction]? = nil
     /// Local-only: an optimistic bubble shown until Google Messages echoes it back.
     var isPending: Bool = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, text, outgoing, sender, status, timestamp, images, reactions
+        case id, kind, text, outgoing, sender, status, timestamp, images, time, day, reactions
     }
 }
 

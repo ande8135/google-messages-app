@@ -11,8 +11,8 @@
   <script>
     const convs = {
       '101': { name: 'Ada Lovelace', unread: true, msgs: [
-        { id: 'm1', out: false, text: 'Hi there' },
-        { id: 'm2', out: true, text: 'Hello Ada', status: 'Read', reactions: [
+        { id: 'm1', out: false, text: 'Hi there', aria: 'Ada said: Hi there. Received on Friday at 1:05 PM.' },
+        { id: 'm2', out: true, text: 'Hello Ada', status: '2:41 PM · Read', aria: 'You said: Hello Ada. Sent Today at 2:41 pm.', img: 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', brokenImg: true, reactions: [
           ['❤️', 'Lynn Chaffey, Mom'],
           ['👍', 'You'],
         ] },
@@ -55,7 +55,7 @@
             <mws-message-wrapper msg-id="${x.id}" is-outgoing="${x.out}">
               ${x.avatar ? `<mws-avatar><img alt="${x.avatar}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></mws-avatar>` : ''}
               <mws-text-message-part ${x.aria ? `aria-label="${x.aria}"` : ''}><div class="text-msg-content">${x.text}</div></mws-text-message-part>
-              ${x.img ? `<mws-image-message-part><img src="${x.img}"></mws-image-message-part>` : ''}
+              ${x.img ? `<mws-image-message-part><img src="${x.img}">${x.brokenImg ? '<img src="blob:https://messages.google.com/revoked">' : ''}</mws-image-message-part>` : ''}
               ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}
               ${x.reactions ? `<mw-message-reactions-display>${x.reactions.map(([e, who], i) => `<span class="reaction" data-e2e-reaction tabindex="0"><span class="mat-mdc-tooltip-trigger msg-reactions-bubble" data-e2e-reaction-emoji aria-describedby="tip-${x.id}-${i}" cdk-describedby-host><img aria-label="${e}" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="16" height="16"></span></span>`).join('')}</mw-message-reactions-display>` : ''}
             </mws-message-wrapper>`).join('')}

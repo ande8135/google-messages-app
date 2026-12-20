@@ -21,24 +21,36 @@ struct MessageBubble: View {
 
     private var content: some View {
         VStack(alignment: message.outgoing ? .trailing : .leading, spacing: 4) {
-            ForEach(message.images, id: \.self) { source in
-                MessageImageView(source: source)
+            ForEach(Array(message.images.enumerated()), id: \.element) { index, source in
+                // The time sits on the last photo when there's no text bubble to hold it.
+                MessageImageView(source: source, time: message.text.isEmpty && index == message.images.count - 1 ? timeLabel : nil)
             }
             if !message.text.isEmpty {
                 if message.isEmojiOnly {
-                    Text(message.text)
-                        .font(.system(size: 44))
-                        .textSelection(.enabled)
+                    VStack(alignment: message.outgoing ? .trailing : .leading, spacing: 0) {
+                        Text(message.text)
+                            .font(.system(size: 44))
+                            .textSelection(.enabled)
+                        if let timeLabel {
+                            MessageTime(text: timeLabel, tooltip: timeTooltip).foregroundStyle(.secondary)
+                        }
+                    }
                 } else {
-                    Text(Self.linkified(message.text))
-                        .font(Theme.messageFont)
-                        .foregroundStyle(message.outgoing ? Color.white : Color.primary)
-                        .tint(message.outgoing ? .white : .accentColor)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(bubbleBackground)
-                        .opacity(message.isPending ? 0.7 : 1)
+                    HStack(alignment: .lastTextBaseline, spacing: 6) {
+                        Text(Self.linkified(message.text))
+                            .font(Theme.messageFont)
+                            .tint(message.outgoing ? .white : .accentColor)
+                            .textSelection(.enabled)
+                        if let timeLabel {
+                            MessageTime(text: timeLabel, tooltip: timeTooltip)
+                                .opacity(0.6)
+                        }
+                    }
+                    .foregroundStyle(message.outgoing ? Color.white : Color.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(bubbleBackground)
+                    .opacity(message.isPending ? 0.7 : 1)
                 }
             }
         }
@@ -50,6 +62,17 @@ struct MessageBubble: View {
                 }
             }
         }
+    }
+
+    /// "7:13 PM", or "Sending…" for a message still on its way.
+    private var timeLabel: String? {
+        if message.isPending { return "Sending…" }
+        return message.time
+    }
+
+    private var timeTooltip: String? {
+        guard let time = message.time else { return nil }
+        return [message.day, time].compactMap { $0 }.joined(separator: " at ")
     }
 
     @ViewBuilder
@@ -101,20 +124,55 @@ struct BubbleTail: Shape {
     }
 }
 
+/// A message's send time, small, inside or under its bubble.
+struct MessageTime: View {
+    let text: String
+    var tooltip: String?
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10, weight: .medium).monospacedDigit())
+            .lineLimit(1)
+            .fixedSize()
+            .help(tooltip ?? text)
+    }
+}
+
 /// Inline photo from the conversation, loaded through the page (blob: URLs).
 struct MessageImageView: View {
     let source: String
+    var time: String? = nil
     @Environment(MessagesStore.self) private var store
     @State private var image: NSImage?
     @State private var failed = false
 
+    private static let maxSize = CGSize(width: 280, height: 320)
+
+    /// The photo's size scaled to fit the bounds, so its frame hugs it exactly.
+    private static func displaySize(for image: NSImage) -> CGSize {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return CGSize(width: 200, height: 150) }
+        let scale = min(maxSize.width / size.width, maxSize.height / size.height, 1)
+        return CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+    }
+
     var body: some View {
         Group {
             if let image {
+                let size = Self.displaySize(for: image)
                 Image(nsImage: image)
                     .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 280, maxHeight: 320)
+                    .frame(width: size.width, height: size.height)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let time {
+                            MessageTime(text: time)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(.black.opacity(0.45)))
+                                .padding(6)
+                        }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .onTapGesture { store.showImage(source) }
@@ -126,22 +184,18 @@ struct MessageImageView: View {
                         Button("Copy Photo") { Task { await store.copyImage(source) } }
                         Button("Save Photo…") { Task { await store.saveImage(source) } }
                     }
-            } else {
+            } else if !failed {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(.quaternary)
                     .frame(width: 200, height: 150)
-                    .overlay {
-                        if failed {
-                            Image(systemName: "photo").foregroundStyle(.secondary)
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
+                    .overlay { ProgressView().controlSize(.small) }
             }
+            // A photo that can't be loaded (e.g. Google's own upload preview) is left out.
         }
         .task(id: source) {
             image = await store.image(for: source)
             failed = image == nil
+            if failed { Log.debug("Couldn’t load a photo (\(source.prefix(16))…); hiding it", category: "store") }
         }
     }
 }

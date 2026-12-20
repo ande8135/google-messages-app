@@ -158,6 +158,54 @@
     return cleanTimestamp(textOf(el));
   }
 
+  const CLOCK = /\b(\d{1,2}:\d{2}(?:\s?[AaPp]\.?[Mm]\.?)?)(?!\d)/g;
+  const DAY =
+    /\b(Today|Yesterday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,\s*\d{4})?)\b/;
+
+  /** A clock time (and day, when given) in a label such as "… Received on Friday at 1:05 PM." */
+  function timeIn(label) {
+    if (!label) return null;
+    const clocks = [...label.matchAll(CLOCK)];
+    if (!clocks.length) return null;
+    const last = clocks.at(-1);
+    const days = [...label.slice(0, last.index).matchAll(new RegExp(DAY.source, 'g'))];
+    const time = last[1].replace(/\./g, '').replace(/\s*([AaPp][Mm])$/, ' $1').toUpperCase();
+    return { time, day: days.length ? days.at(-1)[1] : null };
+  }
+
+  /**
+   * When a message was sent. Google shows a time on only some messages, but its
+   * accessibility labels and hover timestamps carry one for each.
+   */
+  function messageTimeOf(el) {
+    const absolute = el.querySelector('mws-absolute-timestamp');
+    const fromAbsolute = absolute && timeIn(clean(absolute.textContent) || absolute.getAttribute('aria-label'));
+    if (fromAbsolute) return { ...fromAbsolute, source: 'absolute' };
+    for (const node of [el, ...el.querySelectorAll('[aria-label]')]) {
+      if (node.closest('mw-message-reactions-display, mws-message-reactions-display')) continue;
+      const found = timeIn(node.getAttribute('aria-label'));
+      if (found) return { ...found, source: 'aria' };
+    }
+    const shown = timeIn(visibleTimestamp(q(el, SEL.messageTime)));
+    if (shown) return { ...shown, source: 'shown' };
+    return null;
+  }
+
+  /** Google's status line without the time and separator dots (e.g. "Read"). */
+  function cleanStatus(text) {
+    const rest = clean((text || '').replace(CLOCK, ' ').replace(/[·•]/g, ' '));
+    return rest || null;
+  }
+
+  /** Photos in a message, skipping broken ones (e.g. a revoked upload preview) and repeats. */
+  function imagesOf(el) {
+    const sources = qa(el, SEL.messageImage)
+      .filter((img) => !(img.complete && img.naturalWidth === 0 && img.getAttribute('src')))
+      .map((img) => img.getAttribute('src'))
+      .filter((s) => s && !s.startsWith('data:image/svg'));
+    return [...new Set(sources)];
+  }
+
   const weightOf = (el) => (el ? parseInt(getComputedStyle(el).fontWeight, 10) || 400 : 400);
 
   /** Explicit unread markers on a list item (class, data attribute, label). */
@@ -409,6 +457,7 @@
   }
 
   let lastSenderSources = [];
+  let lastTimeSources = [];
 
   function scrapeThread() {
     const conversationId = currentConversationId();
@@ -419,6 +468,7 @@
     const title = header ? textOf(q(header, SEL.threadTitle)) || null : null;
     const selector = [...SEL.messageWrapper, ...SEL.separator].join(',');
     const messages = [];
+    lastTimeSources = [];
     const senders = new Map();
     const used = new Set();
     let index = 0;
@@ -439,9 +489,7 @@
       }
 
       const parts = qa(el, SEL.messageText).map(textOf).filter(Boolean);
-      const images = qa(el, SEL.messageImage)
-        .map((img) => img.getAttribute('src'))
-        .filter((s) => s && !s.startsWith('data:image/svg'));
+      const images = imagesOf(el);
       if (!parts.length && !images.length) continue;
 
       const outgoing = isOutgoing(el);
@@ -453,8 +501,13 @@
         text: [...new Set(parts)].join('\n'),
         outgoing,
         sender: sender ? sender.name : null,
-        status: textOf(q(el, SEL.messageStatus)) || null,
+        status: cleanStatus(textOf(q(el, SEL.messageStatus))),
         timestamp: visibleTimestamp(q(el, SEL.messageTime)) || null,
+        ...(() => {
+          const when = messageTimeOf(el);
+          lastTimeSources.push(when ? when.source : 'none');
+          return { time: when ? when.time : null, day: when ? when.day : null };
+        })(),
         images,
         reactions: reactionsOf(el, SEL.messageWrapper.join(',')),
       });
@@ -680,6 +733,21 @@
           previews: attachmentPreviews().map((el) => outline(el, 0, 2)),
           removeButtons: attachmentRemoveButtons().map((b) => b.getAttribute('aria-label') || b.className || '?'),
         },
+        messageTimes: (() => {
+          const thread = scrapeThread();
+          const counts = {};
+          for (const source of lastTimeSources) counts[source] = (counts[source] || 0) + 1;
+          const keep = /^(sent|received|delivered|read|on|at|today|yesterday|am|pm|said|you|image|photo|\w+day|jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)$/i;
+          const shape = (label) => label.replace(/\p{L}+/gu, (w) => (keep.test(w) ? w : 'x'));
+          const wrapper = document.querySelector(SEL.messageWrapper.join(','));
+          return {
+            sources: counts,
+            sample: thread.messages.filter((m) => m.kind === 'message').slice(-4).map((m) => [m.day, m.time].filter(Boolean).join(' ') || 'none'),
+            labelShapes: wrapper
+              ? [wrapper, ...wrapper.querySelectorAll('[aria-label]')].map((n) => n.getAttribute('aria-label')).filter(Boolean).slice(0, 4).map(shape)
+              : [],
+          };
+        })(),
         senderSources: (() => {
           scrapeThread();
           const counts = { selector: 0, avatar: 0, aria: 0 };

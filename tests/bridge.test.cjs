@@ -74,6 +74,12 @@ test('opens a conversation and scrapes the thread', async () => {
   ]);
   assert.equal(thread.messages[2].status, 'Read');
   assert.equal(thread.messages[1].id, 'm1');
+  // Times come from the accessibility labels; the day when given.
+  assert.deepEqual([thread.messages[1].day, thread.messages[1].time], ['Friday', '1:05 PM']);
+  assert.deepEqual([thread.messages[2].day, thread.messages[2].time], ['Today', '2:41 PM']);
+  assert.equal(thread.messages[3].time, null);
+  // A broken photo (a revoked upload preview) is skipped.
+  assert.equal(thread.messages[2].images.length, 1);
   await page.close();
 });
 
