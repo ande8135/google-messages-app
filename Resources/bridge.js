@@ -1374,6 +1374,8 @@
       conversationId: currentConversationId(),
       composerChars: composerText(q(document, SEL.composeInput)).length,
       attachments: attachmentCount(),
+      // Previews can be missed; an empty box with Send enabled still means something is attached.
+      filesPresent: attachmentCount() > 0 || (!composerText(q(document, SEL.composeInput)) && !!enabledSendButton() && isVisible(enabledSendButton())),
       outgoing: outgoingCount(),
       tail: tailKey(),
       tailOutgoing: tailInfo().outgoing,
@@ -1390,7 +1392,7 @@
     const last = all[all.length - 1];
     if (!last) return { key: '', outgoing: false };
     const id = last.getAttribute('msg-id') || last.getAttribute('data-e2e-message-id') || '';
-    return { key: id || `t:${qa(last, SEL.messageText).map(textOf).join(' ').slice(0, 60)}|${all.length}`, outgoing: isOutgoing(last) };
+    return { key: id || `t:${qa(last, SEL.messageText).map(textOf).join(' ').slice(0, 60)}`, outgoing: isOutgoing(last) };
   }
   const tailKey = () => tailInfo().key;
   const newOutgoingSince = (before) => {

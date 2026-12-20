@@ -94,6 +94,8 @@ struct MessageListView: View {
     /// difference.
     @State private var rawDistance: CGFloat = 0
     @State private var restingDistance: CGFloat = 0
+    /// Set when you scroll yourself: automatic pinning and calibration then stand down.
+    @State private var userScrolled = false
     private var distanceFromBottom: CGFloat { rawDistance - restingDistance }
     /// Asks the thread to scroll to its true end (see `ThreadEndScroller`).
     @State private var endRequest = ScrollRequest()
@@ -170,10 +172,12 @@ struct MessageListView: View {
                 if !Self.hasScrollGeometry, isSettled { isNearBottom = maxY.map { $0 - viewportHeight < 120 } ?? false }
             }
             .modifier(ThreadEndScroller(request: endRequest))
-            .modifier(ScrollPositionTracker { distance in
+            .modifier(ScrollPositionTracker(onChange: { distance in
                 rawDistance = distance
                 if isSettled { isNearBottom = distance - restingDistance < 24 }
-            })
+            }, onUserScroll: {
+                userScrolled = true
+            }))
 
             .onPreferenceChange(ThreadTopKey.self) { minY in
                 topOffset = minY
@@ -205,7 +209,7 @@ struct MessageListView: View {
                     // until row heights have stopped changing before taking the reading.
                     await calibrateAtEnd(proxy)
                 }
-                isNearBottom = true
+                isNearBottom = userScrolled ? distanceFromBottom < 24 : true
                 isSettled = true
             }
             .task(id: anchorBeforeOlder) {
@@ -220,17 +224,19 @@ struct MessageListView: View {
     /// Re-pins to the end until the scroll reading holds still, then records it as "at the
     /// bottom". (Lazy rows change height as they are built, so an early reading can be off.)
     private func calibrateAtEnd(_ proxy: ScrollViewProxy) async {
+        userScrolled = false
         var last = rawDistance
         var steady = 0
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(80))
+            // You took over: don't pull the view back, and don't record this as "the bottom".
+            if userScrolled { return }
             if abs(rawDistance - last) < 0.5 {
                 steady += 1
                 if steady >= 4 { break }
             } else {
                 steady = 0
                 last = rawDistance
-                scrollToEnd(proxy, animated: false)
             }
         }
         restingDistance = rawDistance
@@ -350,6 +356,7 @@ private struct ThreadViewportKey: PreferenceKey {
 /// area, as the scroll view measures it (macOS 15+).
 private struct ScrollPositionTracker: ViewModifier {
     let onChange: (CGFloat) -> Void
+    var onUserScroll: () -> Void = {}
 
     func body(content: Content) -> some View {
         if #available(macOS 15.0, *) {
@@ -358,6 +365,9 @@ private struct ScrollPositionTracker: ViewModifier {
                 return bottomEdge - (geometry.contentOffset.y + geometry.containerSize.height)
             } action: { _, distance in
                 onChange(distance)
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting || phase == .decelerating { onUserScroll() }
             }
         } else {
             content

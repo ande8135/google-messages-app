@@ -335,26 +335,28 @@ final class MessagesStore {
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
             let ok = await bridge.openConversation(id)
-            if ok { await syncAttachments(with: id) }
+            if ok { await syncAttachments() }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             recordTiming("\(shortID(id)): Google switched conversation in \(ms) ms\(ok ? "" : " (failed)")")
         }
     }
 
     /// Google's page has one message box, so files can only wait in the conversation it is
-    /// showing. After switching, forget files listed for any other conversation (Google dropped
-    /// them), and make this conversation's list match what is really in Google's box.
-    private func syncAttachments(with id: String) async {
-        guard let actual = await bridge.attachmentCount(in: id) else { return }
-        for other in pendingAttachments.keys where other != id { pendingAttachments[other] = nil }
-        pendingAttachmentURLs = pendingAttachmentURLs.filter { $0.key == id }
+    /// showing. Forget files listed for any other conversation (Google dropped them), and make
+    /// the open one's list match Google's box. An undercounted box is never taken as empty:
+    /// only "nothing attached at all" clears the list.
+    private func syncAttachments() async {
+        guard let box = await bridge.boxState() else { return }
+        for other in pendingAttachments.keys where other != box.conversationID { pendingAttachments[other] = nil }
+        pendingAttachmentURLs = pendingAttachmentURLs.filter { $0.key == box.conversationID }
+        guard let id = box.conversationID else { return }
         let known = pendingAttachments[id]?.count ?? 0
-        if actual == 0 {
+        if !box.filesPresent {
             pendingAttachments[id] = nil
             pendingAttachmentURLs[id] = nil
-        } else if actual != known {
+        } else if box.attachments > 0, box.attachments != known {
             // Files Google kept that Relay no longer has a record of.
-            pendingAttachments[id] = (1...actual).map { "Attachment \($0)" }
+            pendingAttachments[id] = (1...box.attachments).map { "Attachment \($0)" }
             pendingAttachmentURLs[id] = nil
         }
     }
@@ -483,6 +485,8 @@ final class MessagesStore {
         } catch {
             pendingShare = nil
             showError(error.localizedDescription)
+            // Google may already have left the conversation you were in, dropping its files.
+            await syncAttachments()
             return false
         }
     }
@@ -643,6 +647,12 @@ final class MessagesStore {
         }.value
         for name in tooLarge { showError("\(name) is too large to send (limit 100 MB).") }
         guard !files.isEmpty else { return false }
+        // Attaching opens the conversation in Google's page. If you've moved on while the files
+        // loaded, that would pull the page back and mark its new messages read unseen.
+        guard id == selectedID else {
+            showError("Files weren’t attached: you switched conversations while they were loading.")
+            return false
+        }
         do {
             try await bridge.attach(files, to: id)
             let attachedURLs = urls.filter { url in files.contains { $0.name == url.lastPathComponent } }

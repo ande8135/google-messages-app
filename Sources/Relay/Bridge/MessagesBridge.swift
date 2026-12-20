@@ -349,13 +349,24 @@ final class MessagesBridge: NSObject {
         Log.info("delete: conversation deleted", category: "bridge")
     }
 
-    /// How many attachments Google's box holds, if it is showing `conversationID` right now.
-    func attachmentCount(in conversationID: String) async -> Int? {
+    /// What Google's message box holds right now, and for which conversation (nil: none is open).
+    struct BoxState {
+        var conversationID: String?
+        /// Previews Relay could count (can miss some).
+        var attachments: Int
+        /// Whether anything at all seems to be attached (a count of 0 can still be true).
+        var filesPresent: Bool
+    }
+
+    func boxState() async -> BoxState? {
         await exclusive {
-            guard let state = try? await call("sendState", "sendState()", logFailures: false) as? [String: Any],
-                  (state["conversationId"] as? String) == conversationID,
-                  let count = (state["attachments"] as? NSNumber)?.intValue else { return nil }
-            return count
+            guard let state = try? await call("sendState", "sendState()", logFailures: false) as? [String: Any] else { return nil }
+            let count = (state["attachments"] as? NSNumber)?.intValue ?? 0
+            return BoxState(
+                conversationID: state["conversationId"] as? String,
+                attachments: count,
+                filesPresent: (state["filesPresent"] as? Bool) ?? count > 0
+            )
         }
     }
 

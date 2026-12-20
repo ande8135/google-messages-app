@@ -789,3 +789,38 @@ test('a status change on your last message (no message ids) is not a send', asyn
   assert.equal(after.tail, before.tail);
   await page.close();
 });
+
+// ---------- Fourth review ----------
+
+test('older messages appearing do not change the newest-message key (no message ids)', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  await page.evaluate(() => document.querySelectorAll('mws-message-wrapper').forEach((w) => w.removeAttribute('msg-id')));
+  const before = await page.evaluate(() => window.__relay.sendState());
+  await page.evaluate(() => {
+    const first = document.querySelector('mws-message-wrapper');
+    for (let i = 0; i < 3; i++) first.before(first.cloneNode(true));
+  });
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).tail, before.tail);
+  await page.close();
+});
+
+test('an attachment whose preview isn’t recognised still counts as files present', async () => {
+  await load();
+  const b64 = Buffer.from('hi').toString('base64');
+  await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'a.txt', type: 'text/plain', base64: b }]), b64);
+  // Google draws the preview in a way Relay doesn't recognise: no previews counted, Send still on.
+  await page.evaluate(() => document.querySelector('.previews').innerHTML = '');
+  const state = await page.evaluate(() => window.__relay.sendState());
+  assert.equal(state.attachments, 0);
+  assert.equal(state.filesPresent, true);
+  await page.evaluate(() => window.__relay.removeAttachments('101'));
+  await page.close();
+});
+
+test('an empty box reports no files present', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).filesPresent, false);
+  await page.close();
+});
