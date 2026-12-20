@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -90,6 +91,8 @@ struct MessageListView: View {
     @State private var viewportHeight: CGFloat = 0
     /// How far the newest message is below the visible area (macOS 15+; 0 when unknown).
     @State private var distanceFromBottom: CGFloat = 0
+    /// The thread's AppKit scroll view, to scroll to its true end (the scrollbar fully down).
+    @State private var scroller = ScrollerHolder()
 
     var body: some View {
         let lastOutgoing = lastOutgoingIndex
@@ -121,6 +124,7 @@ struct MessageListView: View {
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
+                        .background(ScrollerFinder(holder: scroller))
                         .background(GeometryReader { geo in
                             Color.clear.preference(key: ThreadBottomKey.self, value: geo.frame(in: .named(Self.space)).maxY)
                         })
@@ -165,7 +169,7 @@ struct MessageListView: View {
             .modifier(ScrollPositionTracker { distance in
                 // Exactly how far the end of the thread is below the visible area.
                 distanceFromBottom = distance
-                if isSettled { isNearBottom = distance < 60 }
+                if isSettled { isNearBottom = distance < 24 }
             })
             .onPreferenceChange(ThreadTopKey.self) { minY in
                 topOffset = minY
@@ -217,13 +221,16 @@ struct MessageListView: View {
             // scrolling until the newest message really is in view (or give up after ~2 s).
             for step in 0..<24 {
                 try? await Task.sleep(for: .milliseconds(step == 0 ? 0 : 80))
-                if step >= 3, Self.hasScrollGeometry, distanceFromBottom < 4 { break }
+                if step >= 2, Self.hasScrollGeometry, distanceFromBottom < 1.5 { break }
                 withAnimation(step == 0 ? .easeOut(duration: 0.25) : nil) {
                     proxy.scrollTo(Self.bottomID, anchor: .bottom)
                 }
+                // scrollTo lines the last marker up with the edge, which leaves the thread's
+                // bottom padding (and any inset) below it: finish at the true end.
+                if step >= 1 { scroller.scrollToEnd() }
                 if step >= 3, !Self.hasScrollGeometry { break }
             }
-            isNearBottom = Self.hasScrollGeometry ? distanceFromBottom < 60 : true
+            isNearBottom = Self.hasScrollGeometry ? distanceFromBottom < 24 : true
         }
     }
 
@@ -318,6 +325,45 @@ private struct ScrollPositionTracker: ViewModifier {
             }
         } else {
             content
+        }
+    }
+}
+
+/// Holds the AppKit scroll view behind the SwiftUI thread.
+@MainActor
+final class ScrollerHolder {
+    weak var scrollView: NSScrollView?
+
+    /// Scrolls so the scrollbar is all the way down.
+    func scrollToEnd() {
+        guard let scrollView, let document = scrollView.documentView else { return }
+        let clip = scrollView.contentView
+        let inset = scrollView.contentInsets.bottom
+        let y = document.isFlipped
+            ? max(document.bounds.height - clip.bounds.height + inset, document.bounds.minY - scrollView.contentInsets.top)
+            : document.bounds.minY - inset
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: y))
+        scrollView.reflectScrolledClipView(clip)
+    }
+}
+
+/// An invisible view inside the thread that finds its enclosing NSScrollView.
+private struct ScrollerFinder: NSViewRepresentable {
+    let holder: ScrollerHolder
+
+    func makeNSView(context: Context) -> NSView { FinderView(holder: holder) }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class FinderView: NSView {
+        let holder: ScrollerHolder
+        init(holder: ScrollerHolder) {
+            self.holder = holder
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let found = enclosingScrollView { holder.scrollView = found }
         }
     }
 }
