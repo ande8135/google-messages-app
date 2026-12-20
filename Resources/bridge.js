@@ -1014,8 +1014,9 @@
 
   /** The open reaction menu: Google's overlay panels only (never the conversation or message lists). */
   function reactionMenuRoots() {
-    // Google's own reactions menu may sit inside the message itself; generic panels never do.
-    const own = [...document.querySelectorAll('mw-message-reactions-menu')];
+    // The emoji popup is <mw-message-reactions-selector>, which may sit inside the message itself.
+    // (<mw-message-reactions-menu> is only the button that opens it.)
+    const own = [...document.querySelectorAll('mw-message-reactions-selector')];
     const panels = [...document.querySelectorAll('.cdk-overlay-pane, .mat-mdc-menu-panel')].filter(
       (n) =>
         !n.closest('mws-message-wrapper, mws-conversations-list, mws-messages-list, mws-message-compose') &&
@@ -1050,6 +1051,8 @@
     const out = [];
     for (const root of reactionMenuRoots()) {
       for (const n of root.querySelectorAll('button, [role="button"], [role="menuitem"], [role="option"], img[aria-label], [data-emoji]')) {
+        // Never count the button that opens the popup as one of its options.
+        if (n.closest('[data-e2e-message-reactions-menu], mw-message-reactions-menu')) continue;
         const label = clean(ownLabel(n));
         const node = n.closest('button, [role="button"], [role="menuitem"], [role="option"]') || n;
         const hay = optionText(node);
@@ -1153,7 +1156,8 @@
       const overlay = document.querySelector('.cdk-overlay-container');
       log(
         'error',
-        `react: the menu did not open. reactions-menu elements: ${document.querySelectorAll('mw-message-reactions-menu').length}; ` +
+        `react: the menu did not open. selector elements: ${document.querySelectorAll('mw-message-reactions-selector').length} ` +
+          `${[...document.querySelectorAll('mw-message-reactions-selector')].map((n) => outline(n, 0, 6).join(' / ').slice(0, 900)).join(' || ')}; ` +
           `overlay: ${overlay ? outline(overlay, 0, 5).join(' / ').slice(0, 800) : 'none'}; ` +
           `actions now: ${wrapper && wrapper.querySelector('mws-message-actions') ? outline(wrapper.querySelector('mws-message-actions'), 0, 6).join(' / ').slice(0, 1500) : 'gone'}`
       );
@@ -1168,7 +1172,7 @@
     let option = find();
     if (!option) {
       // Not in the quick row: try the menu's "more" control, if it has one.
-      const more = reactionMenuOptions().find((o) => /more|add|plus|expand|all|^\+$/i.test(o.label));
+      const more = reactionMenuOptions().find((o) => /\b(more|add|plus|expand|all emoji)\b|^\+$/i.test(o.label));
       if (more) {
         pressButton(more.node);
         option = await waitFor(find, 2000);
