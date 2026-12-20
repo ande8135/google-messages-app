@@ -365,7 +365,7 @@ final class MessagesBridge: NSObject {
             return BoxState(
                 conversationID: state["conversationId"] as? String,
                 attachments: count,
-                filesPresent: (state["filesPresent"] as? Bool) ?? count > 0
+                filesPresent: (state["filesPresent"] as? Bool) ?? (count > 0)
             )
         }
     }
