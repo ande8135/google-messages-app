@@ -82,17 +82,20 @@ struct MessageListView: View {
     /// Whether the user is at (or near) the newest message; if so, stay pinned there
     /// whenever Google adds messages, above or below.
     @State private var isNearBottom = true
-    @State private var topOffset: CGFloat = 0
-    @State private var bottomOffset: CGFloat = 0
+    /// Positions of the thread's first and last markers. Nil while a marker isn't
+    /// built, which in a lazy stack means it is scrolled far out of view.
+    @State private var topOffset: CGFloat?
+    @State private var bottomOffset: CGFloat?
     @State private var viewportHeight: CGFloat = 0
 
     var body: some View {
+        let lastOutgoing = lastOutgoingIndex
         ScrollViewReader { proxy in
             ScrollView {
-                // A plain VStack (not lazy): Google keeps only the recent part of a
-                // thread on the page, and exact row heights make "scroll to the end"
-                // land exactly at the end.
-                VStack(spacing: 0) {
+                // Lazy: only the rows near the viewport are built, so long threads and
+                // "load older" don't rebuild every bubble on each update. The settle loop
+                // below re-pins to the end while row heights are still being measured.
+                LazyVStack(spacing: 0) {
                     Color.clear
                         .frame(height: 1)
                         .background(GeometryReader { geo in
@@ -102,7 +105,7 @@ struct MessageListView: View {
                     ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         row(message, previous: index > 0 ? messages[index - 1] : nil,
                             next: index + 1 < messages.count ? messages[index + 1] : nil,
-                            isLastOutgoing: index == lastOutgoingIndex)
+                            isLastOutgoing: index == lastOutgoing)
                     }
 
                     if typing {
@@ -133,12 +136,12 @@ struct MessageListView: View {
             }
             .onPreferenceChange(ThreadBottomKey.self) { maxY in
                 bottomOffset = maxY
-                if isSettled { isNearBottom = maxY - viewportHeight < 120 }
+                if isSettled { isNearBottom = maxY.map { $0 - viewportHeight < 120 } ?? false }
             }
             .onPreferenceChange(ThreadTopKey.self) { minY in
                 topOffset = minY
                 // Top of the thread scrolled into view: ask Google for older messages.
-                guard isSettled, anchorBeforeOlder == nil, minY > -40, !isNearBottom || messagesFitOnScreen else { return }
+                guard isSettled, anchorBeforeOlder == nil, let minY, minY > -40, !isNearBottom || messagesFitOnScreen else { return }
                 anchorBeforeOlder = messages.first?.id
                 store.loadOlderMessages()
             }
@@ -177,7 +180,10 @@ struct MessageListView: View {
     }
 
     /// Short threads fit without scrolling; then the top is always "visible".
-    private var messagesFitOnScreen: Bool { bottomOffset - topOffset <= viewportHeight }
+    private var messagesFitOnScreen: Bool {
+        guard let topOffset, let bottomOffset else { return false }
+        return bottomOffset - topOffset <= viewportHeight
+    }
 
     private static let space = "relay.thread"
     private static let bottomID = "relay.bottom"
@@ -230,13 +236,13 @@ struct MessageListView: View {
 }
 
 private struct ThreadTopKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
 }
 
 private struct ThreadBottomKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) { value = nextValue() ?? value }
 }
 
 private struct ThreadViewportKey: PreferenceKey {

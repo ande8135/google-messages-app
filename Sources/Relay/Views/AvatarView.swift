@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Contact photo when Google provides one, otherwise Apple-style gray initials.
@@ -7,16 +8,12 @@ struct AvatarView: View {
     var isGroup = false
     var size: CGFloat = 40
 
+    @State private var loaded: NSImage?
+
     var body: some View {
         ZStack {
-            if let url, let imageURL = URL(string: url) {
-                AsyncImage(url: imageURL) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        placeholder
-                    }
-                }
+            if let image = loaded ?? AvatarLoader.shared.cached(url) {
+                Image(nsImage: image).resizable().scaledToFill()
             } else {
                 placeholder
             }
@@ -24,6 +21,11 @@ struct AvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
+        .task(id: url) {
+            loaded = AvatarLoader.shared.cached(url)
+            guard let url else { return }
+            loaded = await AvatarLoader.shared.image(for: url)
+        }
     }
 
     private var placeholder: some View {
