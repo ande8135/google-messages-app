@@ -38,6 +38,10 @@ final class MessagesStore {
     @ObservationIgnored private var lastOlderLoad = Date.distantPast
     /// When the selected conversation was opened, to log how long Google takes.
     @ObservationIgnored private var openStartedAt: (id: String, at: Date)?
+    /// Recent conversation load timings, included in Help ▸ Copy Diagnostics.
+    @ObservationIgnored private(set) var loadTimings: [String] = []
+    /// Conversations opened at least once since launch.
+    @ObservationIgnored private var openedSinceLaunch: Set<String> = []
     @ObservationIgnored private let imageCache = NSCache<NSString, NSImage>()
 
     init() {
@@ -197,7 +201,12 @@ final class MessagesStore {
         openStartedAt = id.map { (id: $0, at: Date()) }
         guard let id else { return }
         notifications.clear(conversationID: id)
-        Task { await bridge.openConversation(id) }
+        let started = Date()
+        Task {
+            let ok = await bridge.openConversation(id)
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            recordTiming("\(shortID(id)): Google switched conversation in \(ms) ms\(ok ? "" : " (failed)")")
+        }
     }
 
     func selectAdjacent(_ offset: Int) {
@@ -428,12 +437,25 @@ final class MessagesStore {
         return !onScreen
     }
 
+    private func recordTiming(_ line: String) {
+        let stamp = Date().formatted(date: .omitted, time: .standard)
+        loadTimings.append("\(stamp)  \(line)")
+        if loadTimings.count > 30 { loadTimings.removeFirst(loadTimings.count - 30) }
+    }
+
+    /// The last few characters of a conversation ID: enough to tell them apart.
+    private func shortID(_ id: String) -> String { "…" + id.suffix(6) }
+
     private func apply(thread new: ThreadSnapshot) {
         thread = new
         guard let id = new.conversationId else { return }
         if let started = openStartedAt, started.id == id, !new.messages.isEmpty {
             let ms = Int(Date().timeIntervalSince(started.at) * 1000)
             Log.info("Conversation \(id) showed \(new.messages.count) messages \(ms) ms after opening", category: "store")
+            let visit = openedSinceLaunch.contains(id) ? "opened before" : "first open since launch"
+            let cached = threadCache[id] != nil ? "local copy shown" : "no local copy"
+            recordTiming("\(shortID(id)): \(new.messages.count) messages arrived \(ms) ms after click (\(visit), \(cached))")
+            openedSinceLaunch.insert(id)
             openStartedAt = nil
         }
         if !new.messages.isEmpty {

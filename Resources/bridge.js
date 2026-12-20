@@ -569,6 +569,45 @@
   }
 
   /** Names and sizes of the page's IndexedDB stores (no contents), to judge reading Google's cache. */
+  /// The shape of a stored value (types, field names, sizes) with no content,
+  /// to judge whether Google's cache could be read directly.
+  function shapeOf(value, depth = 0) {
+    if (value === null || value === undefined) return String(value);
+    if (typeof value === 'string') return `string(${value.length})`;
+    if (typeof value !== 'object') return typeof value;
+    if (value instanceof ArrayBuffer) return `ArrayBuffer(${value.byteLength})`;
+    if (ArrayBuffer.isView(value)) return `${value.constructor.name}(${value.byteLength})`;
+    if (value instanceof Blob) return `Blob(${value.size}, ${value.type || 'no type'})`;
+    if (value instanceof Date) return 'Date';
+    if (Array.isArray(value)) {
+      return depth > 2 ? `Array(${value.length})` : `Array(${value.length})[${value.length ? shapeOf(value[0], depth + 1) : ''}]`;
+    }
+    const keys = Object.keys(value);
+    if (depth > 2) return `{${keys.length} keys}`;
+    const out = {};
+    for (const key of keys.slice(0, 12)) out[key] = shapeOf(value[key], depth + 1);
+    if (keys.length > 12) out['…'] = `${keys.length - 12} more`;
+    return out;
+  }
+
+  function sampleShapes(db, store) {
+    return new Promise((resolve) => {
+      const samples = [];
+      try {
+        const req = db.transaction(store, 'readonly').objectStore(store).openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (!cursor || samples.length >= 4) return resolve(samples);
+          samples.push({ key: shapeOf(cursor.key), value: shapeOf(cursor.value) });
+          cursor.continue();
+        };
+        req.onerror = () => resolve(samples);
+      } catch (_) {
+        resolve(samples);
+      }
+    });
+  }
+
   async function indexedDBSummary() {
     if (!indexedDB.databases) return 'indexedDB.databases() unsupported';
     const out = [];
@@ -582,6 +621,8 @@
           setTimeout(() => reject(new Error('timeout')), 2000);
         });
         for (const store of db.objectStoreNames) {
+          summary.samples = summary.samples || {};
+          summary.samples[store] = await sampleShapes(db, store);
           summary.stores[store] = await new Promise((resolve) => {
             try {
               const req = db.transaction(store, 'readonly').objectStore(store).count();

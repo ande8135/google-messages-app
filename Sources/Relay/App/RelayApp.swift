@@ -84,7 +84,10 @@ struct RelayCommands: Commands {
             Button("Reveal Log File in Finder") { Log.revealInFinder() }
             Button("Copy Diagnostics") {
                 Task {
-                    let report = await store.bridge.diagnostics()
+                    var report = await store.bridge.diagnostics()
+                    let timings = store.loadTimings
+                    report += "\n\nLoad timings (oldest first):\n"
+                    report += timings.isEmpty ? "  none yet. Open a conversation first.\n" : timings.map { "  \($0)\n" }.joined()
                     Log.info("Diagnostics:\n\(report)", category: "diagnostics")
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(report, forType: .string)
