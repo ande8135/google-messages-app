@@ -28,7 +28,7 @@ async function load(url = 'https://messages.google.com/web/conversations', init 
   });
   await page.route('https://lh3.googleusercontent.com/**', (route) => route.abort());
   await page.route('https://messages.google.com/**', (route) =>
-    route.fulfill({ contentType: 'text/html', body: FIXTURE })
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: FIXTURE })
   );
   await page.goto(url);
   await page.addScriptTag({ content: BRIDGE });
@@ -204,7 +204,7 @@ test('diagnose reports selectors and structure without message text', async () =
   assert.ok(report.selectors.composeInput.some((s) => s.endsWith('→ 1')));
   assert.ok(report.customElements.includes('mws-message-compose'));
   assert.ok(report.composeOutline.some((l) => l.trim().startsWith('div.input') && l.includes('[contenteditable]')));
-  assert.deepEqual(report.composeButtons, ['Emoji', 'Attach files', 'Send SMS (disabled)']);
+  assert.deepEqual(report.composeButtons, ['Emoji', 'Attach files', 'Send SMS', 'Send SMS (disabled)']);
   assert.ok(!JSON.stringify(report).includes('Lunch tomorrow'), 'must not leak message text');
   await page.close();
 });
@@ -228,5 +228,65 @@ test('finds group chat senders from avatars and accessibility labels', async () 
   assert.deepEqual(report.senderSources, { selector: 0, avatar: 1, aria: 1 });
   assert.ok(report.incomingMessageOutline.some((l) => l.includes('img') && l.includes('{alt:5}')));
   assert.ok(!JSON.stringify(report).includes('Second from Alice'), 'must not leak message text');
+  await page.close();
+});
+
+test('reads reactions on messages', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  await settle();
+  const msgs = latest('thread').messages;
+  assert.deepEqual(msgs.find((m) => m.text === 'Hello Ada').reactions, [
+    { emoji: '❤️', count: 2 },
+    { emoji: '👍', count: 1 },
+  ]);
+  assert.deepEqual(msgs.find((m) => m.text === 'Hi there').reactions, []);
+  const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
+  assert.deepEqual(report.reactionsFound, ['❤️×2 👍×1']);
+  await page.close();
+});
+
+test('hands off to real input when Google ignores scripted presses, and a real click sends', async () => {
+  await load(undefined, () => {
+    window.__fixtureRequiresTrusted = true;
+  });
+  const result = await page.evaluate(() => window.__relay.sendMessage('101', 'Needs a real click', { trustedFallback: true }));
+  assert.equal(result.needsTrustedInput, true);
+  assert.equal(result.sent, false);
+  assert.ok(events.some((e) => e.type === 'log' && /asking Relay for real input/.test(e.payload.message)));
+
+  // What Relay's native side does: locate Send, click it with a real (trusted) event.
+  const target = await page.evaluate(() => window.__relay.sendTarget());
+  assert.ok(target.button, 'expected the visible Send button position');
+  await page.mouse.click(target.button.x, target.button.y);
+  const state = await page.evaluate(() => window.__relay.sendState());
+  assert.equal(state.composerChars, 0);
+  assert.ok(state.outgoing > result.outgoingBefore);
+  await settle();
+  assert.equal(latest('thread').messages.at(-1).text, 'Needs a real click');
+  await page.close();
+});
+
+test('a real Return key sends when the button ignores clicks', async () => {
+  await load(undefined, () => {
+    window.__fixtureRequiresTrusted = true;
+    window.__fixtureButtonIgnoresClicks = true;
+  });
+  const result = await page.evaluate(() => window.__relay.sendMessage('202', 'Needs Return', { trustedFallback: true }));
+  assert.equal(result.needsTrustedInput, true);
+  const target = await page.evaluate(() => window.__relay.sendTarget());
+  assert.equal(target.composerFocused, true);
+  await page.keyboard.press('Enter');
+  await settle();
+  assert.equal(latest('thread').messages.at(-1).text, 'Needs Return');
+  await page.close();
+});
+
+test('without the fallback option a scripted press that is ignored is an error', async () => {
+  await load(undefined, () => {
+    window.__fixtureRequiresTrusted = true;
+  });
+  const err = await page.evaluate(() => window.__relay.sendMessage('101', 'x').then(() => null, (e) => e.message));
+  assert.match(err || '', /did not send/);
   await page.close();
 });

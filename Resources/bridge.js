@@ -48,6 +48,7 @@
     messageStatus: ['mws-message-status', '[data-e2e-message-status]', '.msg-status'],
     messageSender: ['[data-e2e-message-sender]', '[data-e2e-sender-name]', '.sender-name', '.sender', '.participant-name'],
     messageAvatar: ['mws-avatar', '[data-e2e-avatar]'],
+    reactions: ['mw-message-reactions-display', 'mws-message-reactions-display', '[data-e2e-reactions]'],
     messageTime: ['[data-e2e-message-timestamp]', 'mws-relative-timestamp'],
     threadHeader: ['[data-e2e-conversation-header]', 'mw-conversation-header', 'mws-conversation-header'],
     threadTitle: ['[data-e2e-conversation-name]', 'h2', '.title', 'h1'],
@@ -202,6 +203,60 @@
     }
   }
 
+  const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
+  const graphemes = (text) =>
+    typeof Intl !== 'undefined' && Intl.Segmenter
+      ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map((x) => x.segment)
+      : [...text];
+
+  /** "❤️ 2 👍" → [{emoji: "❤️", count: 2}, {emoji: "👍", count: 1}] */
+  function parseReactions(text) {
+    const out = [];
+    let digits = '';
+    const flush = () => {
+      if (digits && out.length) out[out.length - 1].count = parseInt(digits, 10) || 1;
+      digits = '';
+    };
+    for (const g of graphemes(text || '')) {
+      if (/^\d$/.test(g)) {
+        digits += g;
+      } else if (EMOJI.test(g)) {
+        flush();
+        out.push({ emoji: g, count: 1 });
+      } else {
+        flush();
+      }
+    }
+    flush();
+    const merged = new Map();
+    for (const r of out) merged.set(r.emoji, (merged.get(r.emoji) || 0) + r.count);
+    return [...merged].map(([emoji, count]) => ({ emoji, count }));
+  }
+
+  /** The reactions element for a message: inside it, or just after it. */
+  function reactionsElement(el, wrapperSelector) {
+    const inside = q(el, SEL.reactions);
+    if (inside) return inside;
+    let sibling = el.nextElementSibling;
+    for (let i = 0; sibling && i < 3 && !sibling.matches(wrapperSelector); i++) {
+      if (SEL.reactions.some((s) => sibling.matches(s))) return sibling;
+      const nested = q(sibling, SEL.reactions);
+      if (nested) return nested;
+      sibling = sibling.nextElementSibling;
+    }
+    return null;
+  }
+
+  function reactionsOf(el, wrapperSelector) {
+    const node = reactionsElement(el, wrapperSelector);
+    if (!node) return [];
+    // Prefer visible text; fall back to accessibility labels ("❤️ reaction from Alice").
+    const fromText = parseReactions(node.innerText || node.textContent);
+    if (fromText.length) return fromText;
+    const labels = [node, ...node.querySelectorAll('[aria-label]')].map((n) => n.getAttribute('aria-label') || '').join(' ');
+    return parseReactions(labels);
+  }
+
   function isOutgoing(el) {
     const host = el.closest('[is-outgoing]');
     if (host) return host.getAttribute('is-outgoing') === 'true';
@@ -256,6 +311,7 @@
         status: textOf(q(el, SEL.messageStatus)) || null,
         timestamp: textOf(q(el, SEL.messageTime)) || null,
         images,
+        reactions: reactionsOf(el, SEL.messageWrapper.join(',')),
       });
     }
 
@@ -397,6 +453,13 @@
           return counts;
         })(),
         lottieAnimations: document.querySelectorAll('mws-lottie-animation').length,
+        reactionsOutline: (() => {
+          const node = q(document, SEL.reactions);
+          return node ? outline(node, 0, 8, [], true) : 'no reactions on screen';
+        })(),
+        reactionsFound: scrapeThread()
+          .messages.filter((m) => m.reactions && m.reactions.length)
+          .map((m) => m.reactions.map((r) => `${r.emoji}×${r.count}`).join(' ')),
         composeButtons: composeRoot
           ? [...composeRoot.querySelectorAll('button')].map(
               (b) => `${b.getAttribute('aria-label') || '?'}${isEnabled(b) ? '' : ' (disabled)'}`
@@ -489,7 +552,60 @@
 
   const isEnabled = (b) =>
     !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.classList.contains('mat-mdc-button-disabled');
-  const enabledSendButton = () => qa(document, SEL.sendButton).find(isEnabled) || null;
+  const isVisible = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  /** Google renders two Send buttons (inline and floating); use the visible one. */
+  const enabledSendButton = () => {
+    const enabled = qa(document, SEL.sendButton).filter(isEnabled);
+    return enabled.find(isVisible) || enabled[0] || null;
+  };
+
+  /** A full pointer/mouse sequence, for handlers that ignore a bare click(). */
+  function pressButton(button) {
+    const r = button.getBoundingClientRect();
+    const base = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: r.left + r.width / 2,
+      clientY: r.top + r.height / 2,
+      button: 0,
+    };
+    const pointer = { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    if (typeof PointerEvent === 'function') button.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, buttons: 1 }));
+    button.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1 }));
+    if (typeof PointerEvent === 'function') button.dispatchEvent(new PointerEvent('pointerup', pointer));
+    button.dispatchEvent(new MouseEvent('mouseup', base));
+    button.dispatchEvent(new MouseEvent('click', { ...base, detail: 1 }));
+  }
+
+  function placeCaretAtEnd(el) {
+    try {
+      el.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } catch (_) {}
+  }
+
+  /** For Relay's real (OS-level) input fallback: focus the box and locate Send. */
+  function sendTarget() {
+    const box = q(document, SEL.composeInput);
+    if (box) placeCaretAtEnd(box);
+    const button = enabledSendButton();
+    const r = button && isVisible(button) ? button.getBoundingClientRect() : null;
+    return {
+      button: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      composerFocused: !!box && document.activeElement === box,
+    };
+  }
+
+  function sendState() {
+    return { composerChars: composerText(q(document, SEL.composeInput)).length, outgoing: outgoingCount() };
+  }
   const outgoingCount = () => document.querySelectorAll('[is-outgoing="true"]').length;
 
   function pressEnter(el) {
@@ -510,7 +626,12 @@
     return !!ok;
   }
 
-  async function sendMessage(id, body) {
+  /**
+   * options.trustedFallback: instead of failing when Google ignores the scripted
+   * press, return { needsTrustedInput: true } so Relay can click Send / press Return
+   * with real macOS input events.
+   */
+  async function sendMessage(id, body, options = {}) {
     if (id && !(await openConversation(id))) {
       throw new Error(
         currentConversationId() === id
@@ -529,9 +650,12 @@
     const hadText = composerText(input).length > 0;
     const outgoingBefore = outgoingCount();
 
-    const button = await waitFor(enabledSendButton, 3000);
+    // Wait for the visible Send to enable; Google's hidden duplicate may already be "enabled".
+    const visibleEnabled = () => qa(document, SEL.sendButton).find((b) => isEnabled(b) && isVisible(b)) || null;
+    const button = (await waitFor(visibleEnabled, 3000)) || enabledSendButton();
     if (button) {
-      button.click();
+      log('debug', `sendMessage: pressing Send (${isVisible(button) ? 'visible' : 'hidden'} button)`);
+      pressButton(button);
     } else {
       log('info', 'sendMessage: Send button stayed disabled, pressing Enter instead');
       pressEnter(input);
@@ -540,8 +664,12 @@
     // Success = the composer emptied after holding text, or a new outgoing bubble appeared.
     const sent = await waitFor(
       () => (hadText && !composerText(input)) || outgoingCount() > outgoingBefore,
-      5000
+      options.trustedFallback ? 2000 : 5000
     );
+    if (!sent && options.trustedFallback && hadText) {
+      log('info', 'sendMessage: Google ignored the scripted press; asking Relay for real input');
+      return { sent: false, needsTrustedInput: true, outgoingBefore };
+    }
     if (!sent) {
       throw new Error(
         button
@@ -551,7 +679,7 @@
     }
     log('info', `sendMessage: sent (${button ? 'button' : 'enter'})`);
     schedule();
-    return true;
+    return { sent: true, method: button ? 'button' : 'enter' };
   }
 
   function makeDataTransfer(files) {
@@ -717,6 +845,8 @@
     diagnose,
     openConversation: command('openConversation', ['conversationItem', 'composeInput'], openConversation),
     sendMessage: command('sendMessage', ['composeInput', 'sendButton'], sendMessage),
+    sendTarget,
+    sendState,
     attachFiles: command('attachFiles', ['fileInput'], attachFiles),
     startConversation: command('startConversation', ['startChat', 'contactInput', 'contactSuggestion'], startConversation),
     fetchImage,

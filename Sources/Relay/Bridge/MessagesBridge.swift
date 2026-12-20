@@ -17,6 +17,7 @@ final class MessagesBridge: NSObject {
     var onPhase: ((PhaseSnapshot) -> Void)?
 
     private var retryTask: Task<Void, Never>?
+    private var parkingWindow: NSWindow?
 
     override init() {
         Prefs.registerDefaults()
@@ -74,7 +75,127 @@ final class MessagesBridge: NSObject {
 
     func send(_ text: String, to conversationID: String) async throws {
         Log.info("Sending \(text.count) characters to conversation \(conversationID)", category: "bridge")
-        _ = try await call("sendMessage", "sendMessage(id, body)", ["id": conversationID, "body": text])
+        let result = try await call(
+            "sendMessage",
+            "sendMessage(id, body, { trustedFallback: true })",
+            ["id": conversationID, "body": text]
+        )
+        guard let state = result as? [String: Any], (state["needsTrustedInput"] as? Bool) == true else { return }
+        let outgoingBefore = (state["outgoingBefore"] as? NSNumber)?.intValue ?? 0
+        try await sendWithRealInput(outgoingBefore: outgoingBefore)
+    }
+
+    // MARK: - Real input fallback
+
+    /// Google ignores scripted clicks on Send, so click it (then press Return)
+    /// with real macOS events delivered straight to the web view. These are
+    /// trusted input as far as the page can tell.
+    private func sendWithRealInput(outgoingBefore: Int) async throws {
+        let window = hostWindow()
+        let previousResponder = window.firstResponder
+        defer { window.makeFirstResponder(previousResponder) }
+        window.makeFirstResponder(webView)
+
+        // 1. A real click on the visible Send button.
+        let target = try await call("sendTarget", "sendTarget()") as? [String: Any]
+        if let button = target?["button"] as? [String: Any],
+           let x = (button["x"] as? NSNumber)?.doubleValue,
+           let y = (button["y"] as? NSNumber)?.doubleValue {
+            Log.info("Real click on Send at (\(Int(x)), \(Int(y))) in a \(Int(webView.bounds.width))×\(Int(webView.bounds.height)) web view", category: "bridge")
+            click(atPagePoint: CGPoint(x: x, y: y), in: window)
+            if await waitUntilSent(outgoingBefore: outgoingBefore) {
+                Log.info("sendMessage: sent via real click", category: "bridge")
+                return
+            }
+        } else {
+            Log.info("No visible Send button to click; trying Return", category: "bridge")
+        }
+
+        // 2. A real Return key in Google's message box.
+        _ = try? await call("sendTarget", "sendTarget()") // refocus the box, caret at end
+        pressReturn(in: window)
+        if await waitUntilSent(outgoingBefore: outgoingBefore) {
+            Log.info("sendMessage: sent via real Return key", category: "bridge")
+            return
+        }
+        Log.error("sendMessage: real click and Return both failed to send", category: "bridge")
+        throw BridgeError.notSent
+    }
+
+    /// The web view needs a window to receive events. When Relay's window is
+    /// closed (e.g. replying from a notification), park it in an offscreen one;
+    /// the SwiftUI container takes it back when the main window reopens.
+    private func hostWindow() -> NSWindow {
+        if let window = webView.window { return window }
+        let window: NSWindow
+        if let existing = parkingWindow {
+            window = existing
+        } else {
+            window = NSWindow(
+                contentRect: NSRect(x: -20_000, y: -20_000, width: 1100, height: 740),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            parkingWindow = window
+        }
+        webView.removeFromSuperview()
+        webView.frame = window.contentView?.bounds ?? window.frame
+        webView.autoresizingMask = [.width, .height]
+        window.contentView?.addSubview(webView)
+        Log.info("Parked the web view in an offscreen window to send", category: "bridge")
+        return window
+    }
+
+    private func click(atPagePoint point: CGPoint, in window: NSWindow) {
+        // Page coordinates are CSS pixels from the top-left (pageZoom is 1).
+        let local = NSPoint(x: point.x, y: webView.isFlipped ? point.y : webView.bounds.height - point.y)
+        let location = webView.convert(local, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type,
+                location: location,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: type == .leftMouseDown ? 1 : 0
+            ) else { continue }
+            if type == .leftMouseDown { webView.mouseDown(with: event) } else { webView.mouseUp(with: event) }
+        }
+    }
+
+    private func pressReturn(in window: NSWindow) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "\r",
+                charactersIgnoringModifiers: "\r",
+                isARepeat: false,
+                keyCode: 36
+            ) else { continue }
+            if type == .keyDown { webView.keyDown(with: event) } else { webView.keyUp(with: event) }
+        }
+    }
+
+    private func waitUntilSent(outgoingBefore: Int, timeout: Duration = .seconds(3)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let state = try? await call("sendState", "sendState()", logFailures: false) as? [String: Any] else { continue }
+            let chars = (state["composerChars"] as? NSNumber)?.intValue ?? -1
+            let outgoing = (state["outgoing"] as? NSNumber)?.intValue ?? 0
+            if chars == 0 || outgoing > outgoingBefore { return true }
+        }
+        return false
     }
 
     func attach(_ files: [OutgoingFile], to conversationID: String) async throws {
@@ -128,6 +249,7 @@ final class MessagesBridge: NSObject {
 
     enum BridgeError: LocalizedError {
         case unexpectedResult
+        case notSent
         /// A JS exception from the page; `message` is the real reason
         /// (WebKit's own description is just "A JavaScript exception occurred").
         case javaScript(command: String, message: String, line: Int?)
@@ -136,6 +258,8 @@ final class MessagesBridge: NSObject {
             switch self {
             case .unexpectedResult:
                 "Google Messages returned an unexpected response."
+            case .notSent:
+                "Google Messages didn’t send the message. It’s still in Google’s message box; try View ▸ Show Google Messages Web."
             case let .javaScript(command, message, _):
                 "\(message)\n\n(\(command) failed. Details are in Help ▸ Show Log File.)"
             }

@@ -5,7 +5,20 @@ struct MessageBubble: View {
     let message: Message
     let showTail: Bool
 
+    private var reactions: [Reaction] { message.reactions ?? [] }
+
     var body: some View {
+        content
+            .overlay(alignment: message.outgoing ? .topLeading : .topTrailing) {
+                if !reactions.isEmpty {
+                    ReactionBadge(reactions: reactions, outgoing: message.outgoing)
+                        .offset(x: message.outgoing ? -14 : 14, y: -14)
+                }
+            }
+            .padding(.top, reactions.isEmpty ? 0 : 14)
+    }
+
+    private var content: some View {
         VStack(alignment: message.outgoing ? .trailing : .leading, spacing: 4) {
             ForEach(message.images, id: \.self) { source in
                 MessageImageView(source: source)
@@ -166,5 +179,32 @@ extension Message {
             character.unicodeScalars.contains { $0.properties.isEmojiPresentation }
                 || (character.unicodeScalars.count > 1 && character.unicodeScalars.first?.properties.isEmoji == true)
         }
+    }
+}
+
+/// iMessage-style tapback bubble on a message's top corner.
+struct ReactionBadge: View {
+    let reactions: [Reaction]
+    let outgoing: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(reactions, id: \.emoji) { reaction in
+                HStack(spacing: 1) {
+                    Text(reaction.emoji).font(.system(size: 14))
+                    if reaction.count > 1 {
+                        Text("\(reaction.count)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Theme.incomingBubble))
+        .overlay(Capsule().strokeBorder(Color(nsColor: .textBackgroundColor), lineWidth: 2))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Reactions: " + reactions.map { "\($0.emoji) \($0.count)" }.joined(separator: ", "))
     }
 }

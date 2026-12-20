@@ -27,12 +27,19 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     var status: String?
     var timestamp: String?
     var images: [String]
+    /// Emoji reactions shown on the message (optional: older payloads may omit it).
+    var reactions: [Reaction]? = nil
     /// Local-only: an optimistic bubble shown until Google Messages echoes it back.
     var isPending: Bool = false
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, text, outgoing, sender, status, timestamp, images
+        case id, kind, text, outgoing, sender, status, timestamp, images, reactions
     }
+}
+
+struct Reaction: Codable, Hashable, Sendable {
+    var emoji: String
+    var count: Int
 }
 
 /// The conversation currently open in the hidden web view.

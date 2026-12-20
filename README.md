@@ -52,6 +52,7 @@ own app, not as a browser tab.
   ← → for the conversation's other photos, Esc to close. From there you can open it
   in Preview, copy it or save it. Right-click a photo for the same options
 - Group chats show who sent each message
+- Reactions show as small emoji badges on the message's corner, with counts
 - Send with Return. Attach with **+**, ⇧⌘A, or by dragging files onto the conversation
 - New conversation (⌘N) by contact name or phone number
 - Native notifications grouped per conversation, with **Reply** and **Mark as Read**
