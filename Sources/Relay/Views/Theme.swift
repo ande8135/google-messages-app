@@ -19,5 +19,6 @@ enum Theme {
 
     static let bubbleRadius: CGFloat = 17
     static let messageFont = Font.system(size: 14)
-    static let messageNSFont = NSFont.systemFont(ofSize: 14)
+    /// A computed property: NSFont isn't Sendable, so it can't be a shared static constant.
+    static var messageNSFont: NSFont { NSFont.systemFont(ofSize: 14) }
 }
