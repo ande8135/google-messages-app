@@ -484,11 +484,11 @@ final class MessagesBridge: NSObject {
 
     /// Runs an async JS function body in the page. The JS must return a non-null value.
     private func run(_ body: String, _ arguments: [String: Any] = [:]) async throws -> Any {
-        try await withCheckedThrowingContinuation { continuation in
-            webView.callAsyncJavaScript(body, arguments: arguments, in: nil, in: Self.world) { result in
-                continuation.resume(with: result)
-            }
+        // The async overload runs on the main actor with the bridge, so the result never crosses threads.
+        guard let result = try await webView.callAsyncJavaScript(body, arguments: arguments, in: nil, contentWorld: Self.world) else {
+            throw BridgeError.unexpectedResult
         }
+        return result
     }
 
     private static let exceptionMessageKey = "WKJavaScriptExceptionMessage"

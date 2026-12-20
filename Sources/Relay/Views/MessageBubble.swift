@@ -157,7 +157,8 @@ struct MessageBubble: View {
                   let lower = AttributedString.Index(range.lowerBound, within: attributed),
                   let upper = AttributedString.Index(range.upperBound, within: attributed)
             else { continue }
-            attributed[lower..<upper].link = url
+            // Subscript by attribute type: the `.link` key-path form trips Swift 6 concurrency checks.
+            attributed[lower..<upper][AttributeScopes.FoundationAttributes.LinkAttribute.self] = url
         }
         return attributed
     }
