@@ -69,30 +69,26 @@ final class MessagesBridge: NSObject {
 
     @discardableResult
     func openConversation(_ id: String) async -> Bool {
-        (try? await run("return await window.__relay.openConversation(id);", ["id": id])) as? Bool ?? false
+        (try? await call("openConversation", "openConversation(id)", ["id": id])) as? Bool ?? false
     }
 
     func send(_ text: String, to conversationID: String) async throws {
-        _ = try await run(
-            "return await window.__relay.sendMessage(id, body);",
-            ["id": conversationID, "body": text]
-        )
+        Log.info("Sending \(text.count) characters to conversation \(conversationID)", category: "bridge")
+        _ = try await call("sendMessage", "sendMessage(id, body)", ["id": conversationID, "body": text])
     }
 
     func attach(_ files: [OutgoingFile], to conversationID: String) async throws {
         let payload: [[String: String]] = files.map {
             ["name": $0.name, "type": $0.mimeType, "base64": $0.data.base64EncodedString()]
         }
-        _ = try await run(
-            "return await window.__relay.attachFiles(id, files);",
-            ["id": conversationID, "files": payload]
-        )
+        Log.info("Attaching \(files.count) file(s) to conversation \(conversationID)", category: "bridge")
+        _ = try await call("attachFiles", "attachFiles(id, files)", ["id": conversationID, "files": payload])
     }
 
     /// Starts (or opens) a conversation with a phone number or contact name;
     /// returns the conversation id Google Messages navigated to.
     func startConversation(with recipient: String) async throws -> String {
-        let result = try await run("return await window.__relay.startConversation(to);", ["to": recipient])
+        let result = try await call("startConversation", "startConversation(to)", ["to": recipient])
         guard let id = result as? String else { throw BridgeError.unexpectedResult }
         return id
     }
@@ -100,7 +96,7 @@ final class MessagesBridge: NSObject {
     /// Returns image bytes for a `blob:` / `https:` URL from the page,
     /// fetched inside the page so its cookies and blob store apply.
     func imageData(for source: String) async -> Data? {
-        guard let dataURL = try? await run("return await window.__relay.fetchImage(src);", ["src": source]) as? String,
+        guard let dataURL = try? await call("fetchImage", "fetchImage(src)", ["src": source], logFailures: false) as? String,
               let comma = dataURL.firstIndex(of: ",")
         else { return nil }
         return Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...]))
@@ -108,6 +104,17 @@ final class MessagesBridge: NSObject {
 
     func loadOlderMessages() {
         webView.evaluateJavaScript("window.__relay && window.__relay.loadOlder && window.__relay.loadOlder();")
+    }
+
+    /// A JSON report of the page state and which selectors match, for debugging
+    /// when Google changes its markup (Help ▸ Copy Diagnostics).
+    func diagnostics() async -> String {
+        do {
+            let result = try await call("diagnose", "diagnose()")
+            return result as? String ?? String(describing: result)
+        } catch {
+            return "Could not collect diagnostics: \(error.localizedDescription)\nURL: \(webView.url?.absoluteString ?? "none")"
+        }
     }
 
     /// Deletes cookies and storage (unpairs this Mac) and reloads.
@@ -121,7 +128,47 @@ final class MessagesBridge: NSObject {
 
     enum BridgeError: LocalizedError {
         case unexpectedResult
-        var errorDescription: String? { "Google Messages returned an unexpected response." }
+        /// A JS exception from the page; `message` is the real reason
+        /// (WebKit's own description is just "A JavaScript exception occurred").
+        case javaScript(command: String, message: String, line: Int?)
+
+        var errorDescription: String? {
+            switch self {
+            case .unexpectedResult:
+                "Google Messages returned an unexpected response."
+            case let .javaScript(command, message, _):
+                "\(message)\n\n(\(command) failed. Details are in Help ▸ Show Log File.)"
+            }
+        }
+    }
+
+    /// Calls `window.__relay.<invocation>` in the page and logs failures with the
+    /// real JavaScript exception message.
+    private func call(
+        _ command: String,
+        _ invocation: String,
+        _ arguments: [String: Any] = [:],
+        logFailures: Bool = true
+    ) async throws -> Any {
+        let body = """
+        if (!window.__relay || typeof window.__relay.\(command) !== 'function') {
+          throw new Error('Relay bridge is not loaded on ' + location.href + '. Try View ▸ Reload Google Messages.');
+        }
+        const result = await window.__relay.\(invocation);
+        return result === undefined || result === null ? true : result;
+        """
+        let started = Date()
+        do {
+            let result = try await run(body, arguments)
+            Log.debug("\(command) ok in \(Int(Date().timeIntervalSince(started) * 1000)) ms", category: "bridge")
+            return result
+        } catch {
+            let mapped = Self.describe(error, command: command)
+            if logFailures {
+                Log.error("\(command) failed: \(Self.logDescription(of: error)) | page: \(webView.url?.absoluteString ?? "none")", category: "bridge")
+            }
+            throw mapped
+        }
     }
 
     /// Runs an async JS function body in the page. The JS must return a non-null value.
@@ -131,6 +178,28 @@ final class MessagesBridge: NSObject {
                 continuation.resume(with: result)
             }
         }
+    }
+
+    private static let exceptionMessageKey = "WKJavaScriptExceptionMessage"
+    private static let exceptionLineKey = "WKJavaScriptExceptionLineNumber"
+    private static let exceptionColumnKey = "WKJavaScriptExceptionColumnNumber"
+    private static let exceptionSourceKey = "WKJavaScriptExceptionSourceURL"
+
+    private static func describe(_ error: Error, command: String) -> Error {
+        let nsError = error as NSError
+        guard let message = nsError.userInfo[exceptionMessageKey] as? String else { return error }
+        let cleaned = message.replacingOccurrences(of: "Error: ", with: "", options: .anchored)
+        return BridgeError.javaScript(command: command, message: cleaned, line: nsError.userInfo[exceptionLineKey] as? Int)
+    }
+
+    private static func logDescription(of error: Error) -> String {
+        let nsError = error as NSError
+        var parts = ["\(nsError.domain) \(nsError.code): \(nsError.localizedDescription)"]
+        if let message = nsError.userInfo[exceptionMessageKey] { parts.append("message=\(message)") }
+        if let line = nsError.userInfo[exceptionLineKey] { parts.append("line=\(line)") }
+        if let column = nsError.userInfo[exceptionColumnKey] { parts.append("column=\(column)") }
+        if let source = nsError.userInfo[exceptionSourceKey] { parts.append("source=\(source)") }
+        return parts.joined(separator: " ")
     }
 
     fileprivate func handle(_ body: Any) {
@@ -145,11 +214,18 @@ final class MessagesBridge: NSObject {
                 onConversations?(try decoder.decode(BridgeEnvelope<[Conversation]>.self, from: data).payload)
             case "thread":
                 onThread?(try decoder.decode(BridgeEnvelope<ThreadSnapshot>.self, from: data).payload)
+            case "log":
+                let entry = try decoder.decode(BridgeEnvelope<BridgeLogEntry>.self, from: data).payload
+                switch entry.level {
+                case "error": Log.error(entry.message, category: "page")
+                case "info": Log.info(entry.message, category: "page")
+                default: Log.debug(entry.message, category: "page")
+                }
             default:
                 break
             }
         } catch {
-            NSLog("Relay: could not decode bridge event %@: %@", head.type, String(describing: error))
+            Log.error("Could not decode bridge event \(head.type): \(error)", category: "bridge")
         }
     }
 
@@ -205,11 +281,17 @@ extension MessagesBridge: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         let code = (error as NSError).code
         guard code != NSURLErrorCancelled else { return }
+        Log.error("Page failed to load: \(error.localizedDescription) (code \(code))", category: "web")
         onPhase?(PhaseSnapshot(phase: .offline, banner: error.localizedDescription))
         scheduleRetry()
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Log.info("Loaded \(webView.url?.absoluteString ?? "page")", category: "web")
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Log.error("Web content process terminated; reloading", category: "web")
         reload()
     }
 }

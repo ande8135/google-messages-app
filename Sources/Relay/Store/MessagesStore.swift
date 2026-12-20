@@ -81,6 +81,11 @@ final class MessagesStore {
         return thread.messages + (pendingSends[selectedID] ?? [])
     }
 
+    private func showError(_ message: String) {
+        Log.error("Shown to user: \(message)", category: "store")
+        errorMessage = message
+    }
+
     // MARK: - Selection
 
     func select(_ id: String?) {
@@ -139,7 +144,7 @@ final class MessagesStore {
             return true
         } catch {
             pendingSends[id]?.removeAll { $0.id == pending.id }
-            errorMessage = error.localizedDescription
+            showError(error.localizedDescription)
             return false
         }
     }
@@ -151,7 +156,7 @@ final class MessagesStore {
             selectedID = id
             return true
         } catch {
-            errorMessage = error.localizedDescription
+            showError(error.localizedDescription)
             return false
         }
     }
@@ -176,7 +181,7 @@ final class MessagesStore {
         for url in urls {
             guard let data = try? Data(contentsOf: url) else { continue }
             guard data.count <= maxBytes else {
-                errorMessage = "\(url.lastPathComponent) is too large to send."
+                showError("\(url.lastPathComponent) is too large to send.")
                 continue
             }
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
@@ -187,7 +192,7 @@ final class MessagesStore {
             try await bridge.attach(files, to: id)
             pendingAttachments[id, default: []].append(contentsOf: files.map(\.name))
         } catch {
-            errorMessage = error.localizedDescription
+            showError(error.localizedDescription)
         }
     }
 
@@ -208,7 +213,7 @@ final class MessagesStore {
             try data.write(to: url)
             NSWorkspace.shared.open(url)
         } catch {
-            errorMessage = error.localizedDescription
+            showError(error.localizedDescription)
         }
     }
 

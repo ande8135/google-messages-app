@@ -23,6 +23,8 @@
     }
   };
 
+  const log = (level, message) => post('log', { level, message: String(message).slice(0, 4000) });
+
   // Not on Google Messages (e.g. accounts.google.com sign-in): only report the phase.
   if (location.hostname !== 'messages.google.com') {
     window.__relay = { snapshot: () => ({ phase: 'auth' }) };
@@ -248,6 +250,96 @@
   // Relative timestamps ("2 min") update without DOM mutations we track; refresh slowly.
   setInterval(schedule, 30000);
 
+  // ---------- Diagnostics ----------
+  // Counts how many elements each selector matches. Never includes message text.
+  function selectorReport(keys = Object.keys(SEL)) {
+    const report = {};
+    for (const key of keys) {
+      report[key] = SEL[key].map((s) => {
+        let count = -1;
+        try {
+          count = document.querySelectorAll(s).length;
+        } catch (_) {}
+        return `${s} → ${count}`;
+      });
+    }
+    return report;
+  }
+
+  function matchSummary(keys) {
+    return keys
+      .map((key) => {
+        const hit = SEL[key].find((s) => {
+          try {
+            return document.querySelector(s);
+          } catch (_) {
+            return false;
+          }
+        });
+        return `${key}=${hit ? `"${hit}"` : 'none'}`;
+      })
+      .join(' ');
+  }
+
+  // Tag/class/attribute-name outline of a subtree (no text, no attribute values).
+  function outline(el, depth = 0, maxDepth = 6, lines = []) {
+    if (!el || depth > maxDepth || lines.length > 150) return lines;
+    const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/).join('.') : '';
+    const attrs = [...el.attributes]
+      .map((a) => a.name)
+      .filter((n) => n !== 'class' && n !== 'style' && !n.startsWith('_ng'))
+      .map((n) => `[${n}]`)
+      .join('');
+    lines.push(`${'  '.repeat(depth)}${el.tagName.toLowerCase()}${cls}${attrs}`);
+    for (const child of el.children) outline(child, depth + 1, maxDepth, lines);
+    return lines;
+  }
+
+  function diagnose() {
+    const composeRoot =
+      document.querySelector('mws-message-compose') ||
+      (q(document, SEL.composeInput) || {}).parentElement?.parentElement ||
+      document.querySelector('footer, form');
+    return JSON.stringify(
+      {
+        url: location.href,
+        phase: phase(),
+        currentConversationId: currentConversationId(),
+        userAgent: navigator.userAgent,
+        counts: {
+          conversations: scrapeConversations().length,
+          threadMessages: scrapeThread().messages.length,
+        },
+        selectors: selectorReport(),
+        composeOutline: composeRoot ? outline(composeRoot) : 'compose area not found',
+        customElements: [...new Set([...document.querySelectorAll('*')].map((e) => e.tagName.toLowerCase()))]
+          .filter((t) => t.includes('-'))
+          .sort(),
+      },
+      null,
+      2
+    );
+  }
+
+  let pageErrors = 0;
+  window.addEventListener('error', (e) => {
+    if (pageErrors++ < 50) log('debug', `page error: ${e.message} @ ${e.filename}:${e.lineno}`);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    if (pageErrors++ < 50) log('debug', `page unhandled rejection: ${e.reason && (e.reason.message || e.reason)}`);
+  });
+
+  /** Wraps a command so failures are logged with which selectors matched. */
+  const command = (name, keys, fn) => async (...args) => {
+    log('debug', `${name} start (path=${location.pathname})`);
+    try {
+      return await fn(...args);
+    } catch (e) {
+      log('error', `${name} failed: ${e && e.message} | path=${location.pathname} | ${matchSummary(keys)}`);
+      throw e;
+    }
+  };
+
   // ---------- Commands ----------
   function navigate(path) {
     history.pushState({}, '', path);
@@ -293,9 +385,15 @@
   }
 
   async function sendMessage(id, body) {
-    if (id && !(await openConversation(id))) throw new Error('Could not open the conversation.');
+    if (id && !(await openConversation(id))) {
+      throw new Error(
+        currentConversationId() === id
+          ? 'The conversation opened, but its message box was not found (Google may have changed its page).'
+          : 'Could not open the conversation in Google Messages.'
+      );
+    }
     const input = await waitFor(() => q(document, SEL.composeInput), 5000);
-    if (!input) throw new Error('The message box is not available in this conversation.');
+    if (!input) throw new Error('The message box was not found (Google may have changed its page).');
     if (body) {
       input.focus();
       setNativeValue(input, body);
@@ -304,10 +402,21 @@
       const b = q(document, SEL.sendButton);
       return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' ? b : null;
     }, 3000);
-    if (button) button.click();
-    else pressEnter(input);
+    if (button) {
+      button.click();
+    } else {
+      log('info', 'sendMessage: no enabled send button found, pressing Enter instead');
+      pressEnter(input);
+    }
     const cleared = await waitFor(() => !clean(input.value ?? input.textContent), 4000);
-    if (!cleared) throw new Error('Google Messages did not accept the message.');
+    if (!cleared) {
+      throw new Error(
+        button
+          ? 'Clicked Send, but Google Messages kept the text in the message box.'
+          : 'The Send button was not found, and pressing Enter did not send the message.'
+      );
+    }
+    log('info', 'sendMessage: sent');
     schedule();
     return true;
   }
@@ -373,17 +482,20 @@
   }
 
   window.__relay = {
-    version: 1,
+    version: 2,
     selectors: SEL,
     snapshot,
     flush,
-    openConversation,
-    sendMessage,
-    attachFiles,
-    startConversation,
+    diagnose,
+    openConversation: command('openConversation', ['conversationItem', 'composeInput'], openConversation),
+    sendMessage: command('sendMessage', ['composeInput', 'sendButton'], sendMessage),
+    attachFiles: command('attachFiles', ['fileInput'], attachFiles),
+    startConversation: command('startConversation', ['startChat', 'contactInput', 'contactSuggestion'], startConversation),
     fetchImage,
     loadOlder,
   };
+
+  log('info', `bridge loaded on ${location.pathname} (phase=${phase()})`);
 
   flush();
 })();

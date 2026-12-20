@@ -143,3 +143,28 @@ test('reports auth phase off messages.google.com', async () => {
   assert.equal(latest('phase').phase, 'auth');
   await page.close();
 });
+
+test('logs command failures with selector details', async () => {
+  await load();
+  await page.evaluate(() => document.querySelector('mws-conversations-list').remove());
+  await page.evaluate(() => history.pushState({}, '', '/web/conversations/999'));
+  const err = await page.evaluate(() => window.__relay.sendMessage('', 'hi').then(() => null, (e) => e.message));
+  assert.match(err, /message box was not found/);
+  const failure = events.find((e) => e.type === 'log' && e.payload.level === 'error');
+  assert.ok(failure, 'expected an error log event');
+  assert.match(failure.payload.message, /sendMessage failed: .*path=\/web\/conversations\/999 .*composeInput=none/);
+  await page.close();
+});
+
+test('diagnose reports selectors and structure without message text', async () => {
+  await load();
+  await page.evaluate(() => window.__relay.openConversation('101'));
+  const report = JSON.parse(await page.evaluate(() => window.__relay.diagnose()));
+  assert.equal(report.phase, 'ready');
+  assert.equal(report.counts.conversations, 2);
+  assert.ok(report.selectors.composeInput.some((s) => s.endsWith('→ 1')));
+  assert.ok(report.customElements.includes('mws-message-compose'));
+  assert.ok(report.composeOutline.some((l) => l.trim().startsWith('textarea.input')));
+  assert.ok(!JSON.stringify(report).includes('Lunch tomorrow'), 'must not leak message text');
+  await page.close();
+});

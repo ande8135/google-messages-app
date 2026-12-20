@@ -34,6 +34,13 @@ struct RelayApp: App {
 /// Keeps the app (and the Google Messages connection) alive with no windows open,
 /// like Messages, so notifications keep arriving.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "dev"
+        let build = info?["CFBundleVersion"] as? String ?? "0"
+        Log.info("Relay \(version) (\(build)) launched on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -70,6 +77,19 @@ struct RelayCommands: Commands {
             Button("Reload Google Messages") { store.bridge.reload() }
                 .keyboardShortcut("r")
             Divider()
+        }
+
+        CommandGroup(after: .help) {
+            Button("Show Log File") { Log.openLogFile() }
+            Button("Reveal Log File in Finder") { Log.revealInFinder() }
+            Button("Copy Diagnostics") {
+                Task {
+                    let report = await store.bridge.diagnostics()
+                    Log.info("Diagnostics:\n\(report)", category: "diagnostics")
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report, forType: .string)
+                }
+            }
         }
     }
 }

@@ -1,0 +1,78 @@
+import AppKit
+import Foundation
+import os
+
+/// App logging: everything goes to the unified log (Console.app, subsystem
+/// `app.relay.messages`) and to a plain-text file you can open or attach to a bug
+/// report: ~/Library/Logs/Relay/relay.log (Help ▸ Show Log File).
+enum Log {
+    enum Level: String {
+        case debug = "DEBUG"
+        case info = "INFO"
+        case error = "ERROR"
+    }
+
+    static let subsystem = Bundle.main.bundleIdentifier ?? "app.relay.messages"
+
+    static let fileURL: URL = {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/Relay", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("relay.log")
+    }()
+
+    private static let logger = Logger(subsystem: subsystem, category: "app")
+    private static let queue = DispatchQueue(label: "relay.log.file", qos: .utility)
+    private static let maxFileSize: UInt64 = 2 * 1024 * 1024
+
+    private static let timestampFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    static func debug(_ message: String, category: String = "app") { write(.debug, category, message) }
+    static func info(_ message: String, category: String = "app") { write(.info, category, message) }
+    static func error(_ message: String, category: String = "app") { write(.error, category, message) }
+
+    private static func write(_ level: Level, _ category: String, _ message: String) {
+        switch level {
+        case .debug: logger.debug("[\(category, privacy: .public)] \(message, privacy: .public)")
+        case .info: logger.info("[\(category, privacy: .public)] \(message, privacy: .public)")
+        case .error: logger.error("[\(category, privacy: .public)] \(message, privacy: .public)")
+        }
+        let line = "\(timestampFormatter.string(from: Date())) \(level.rawValue) [\(category)] \(message)\n"
+        queue.async { append(line) }
+    }
+
+    private static func append(_ line: String) {
+        let url = fileURL
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? UInt64, size > maxFileSize {
+            let old = url.deletingPathExtension().appendingPathExtension("1.log")
+            try? fm.removeItem(at: old)
+            try? fm.moveItem(at: url, to: old)
+        }
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url)
+        }
+    }
+
+    @MainActor
+    static func revealInFinder() {
+        if !FileManager.default.fileExists(atPath: fileURL.path) { info("Log file created") }
+        queue.sync {} // flush pending writes
+        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+    }
+
+    @MainActor
+    static func openLogFile() {
+        queue.sync {}
+        NSWorkspace.shared.open(fileURL)
+    }
+}

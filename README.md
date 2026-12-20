@@ -87,6 +87,18 @@ On first launch:
 To develop in Xcode, run `open Package.swift`. Notifications need the bundled app
 (`build-app.sh`), because `swift run` has no bundle identifier.
 
+## Logs & troubleshooting
+
+- **Log file:** `~/Library/Logs/Relay/relay.log`. Open it with **Help ▸ Show Log
+  File**. It rotates at 2 MB to `relay.1.log`. It records page loads, every bridge
+  command, and failures with the real JavaScript error plus which selectors matched.
+  It never records message text.
+- **Unified log:** in Console.app, filter on subsystem `app.relay.messages`, or run
+  `log stream --predicate 'subsystem == "app.relay.messages"' --level debug`.
+- **Help ▸ Copy Diagnostics** copies a JSON report to the clipboard: the page URL,
+  connection phase, match counts for every selector, and an outline of the message
+  box's markup (tags only, no text). That's usually enough to fix a broken selector.
+
 ## When Google changes their markup
 
 Google Messages has no public API, so Relay reads the page's markup. If a part of

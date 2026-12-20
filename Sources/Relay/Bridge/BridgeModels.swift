@@ -70,6 +70,12 @@ struct BridgeEnvelope<Payload: Decodable>: Decodable {
     let payload: Payload
 }
 
+/// A log line from bridge.js (`{ level, message }`).
+struct BridgeLogEntry: Decodable {
+    let level: String
+    let message: String
+}
+
 struct BridgeEventType: Decodable {
     let type: String
 }
