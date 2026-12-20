@@ -75,6 +75,7 @@ final class MessagesStore {
         bridge.onPhase = { [weak self] snapshot in
             self?.phase = snapshot.phase
             self?.banner = snapshot.banner
+            if snapshot.phase != .ready { self?.pageListSeen = false }
         }
 
         notifications.onOpen = { [weak self] id in self?.reveal(conversationID: id) }
@@ -83,9 +84,12 @@ final class MessagesStore {
         }
         notifications.onMarkRead = { [weak self] id in
             Task {
-                await self?.bridge.openConversation(id)
-                // Let Google record the read, then leave again so later messages aren't marked read unseen.
-                self?.parkIfAway(after: .seconds(2))
+                guard let self else { return }
+                // Opening another conversation would drop files waiting in this one's box.
+                guard !self.hasAttachmentsWaiting(besides: id) else { return }
+                await self.bridge.openConversation(id)
+                // Let Google record the read, then go back to what you're looking at (or leave).
+                self.restoreView(after: .seconds(2))
             }
         }
         notifications.setUp()
@@ -205,15 +209,40 @@ final class MessagesStore {
         parkTask?.cancel()
         parkTask = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard let self, !Task.isCancelled, !self.isLooking else { return }
-            // Leaving the conversation would throw away files waiting in Google's composer.
-            if let id = self.selectedID, !(self.pendingAttachments[id] ?? []).isEmpty {
-                Log.debug("Stayed in the open conversation: attachments are waiting to send", category: "store")
-                return
+            guard let self, !Task.isCancelled else { return }
+            await self.parkNow()
+        }
+    }
+
+    private func parkNow() async {
+        guard !isLooking else { return }
+        // Leaving the conversation would throw away files waiting in Google's composer.
+        if hasAttachmentsWaiting(besides: nil) {
+            Log.debug("Stayed in the open conversation: attachments are waiting to send", category: "store")
+            return
+        }
+        await bridge.closeConversation()
+        isParked = true
+        Log.debug("Left the open conversation while away", category: "store")
+    }
+
+    /// Files Relay put in Google's box for any conversation other than `id`.
+    private func hasAttachmentsWaiting(besides id: String?) -> Bool {
+        pendingAttachments.contains { $0.key != id && !$0.value.isEmpty }
+    }
+
+    /// After something (a notification reply or Mark as Read) opened another conversation in
+    /// Google's page: go back to the one you're looking at, or leave if you're away.
+    private func restoreView(after delay: Duration = .zero) {
+        parkTask?.cancel()
+        parkTask = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard let self, !Task.isCancelled else { return }
+            if self.isLooking, let id = self.selectedID {
+                await self.bridge.openConversation(id)
+            } else {
+                await self.parkNow()
             }
-            await self.bridge.closeConversation()
-            self.isParked = true
-            Log.debug("Left the open conversation while away", category: "store")
         }
     }
 
@@ -338,7 +367,15 @@ final class MessagesStore {
         guard !text.isEmpty || attachments > 0 else { return }
         drafts[id] = ""
         let ok = await send(text, to: id, expectedAttachments: attachments)
-        if !ok { drafts[id] = text }
+        if !ok { restoreDraft(text, in: id) }
+    }
+
+    /// Puts unsent text back in front of anything typed since, never over it.
+    private func restoreDraft(_ text: String, in id: String) {
+        guard !text.isEmpty else { return }
+        let current = drafts[id] ?? ""
+        if current == text { return }
+        drafts[id] = current.isEmpty ? text : text + "\n" + current
     }
 
     /// A reply typed into a notification: text only, so files waiting in that
@@ -348,11 +385,12 @@ final class MessagesStore {
         guard !text.isEmpty else { return }
         if !(pendingAttachments[id] ?? []).isEmpty {
             showError("Your reply wasn’t sent: files are waiting to go in that conversation, and they would have gone with it. It’s saved as a draft there.")
+        } else if hasAttachmentsWaiting(besides: id) {
+            showError("Your reply wasn’t sent: it would have made Google leave a conversation that has files waiting to send. It’s saved as a draft.")
         } else if await send(text, to: id, expectedAttachments: 0) {
             return
         }
-        let existing = drafts[id] ?? ""
-        drafts[id] = existing.isEmpty ? text : existing + "\n" + text
+        restoreDraft(text, in: id)
     }
 
     /// Sends `text` plus exactly the `expectedAttachments` files Relay put in Google's box
@@ -368,7 +406,8 @@ final class MessagesStore {
         do {
             try await bridge.send(text, to: id, expectedAttachments: expectedAttachments)
             pendingAttachments[id] = nil
-            parkIfAway() // e.g. replied from a notification while Relay is in the background
+            // A reply from a notification opened another conversation: go back to the one on screen.
+            if id != selectedID || !isLooking { restoreView() }
             // Fallback cleanup in case the echo is never matched (e.g. text was rewritten).
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
@@ -497,11 +536,11 @@ final class MessagesStore {
         newMessage = nil
         // Files that didn't attach mean the message isn't what you wrote: keep it as a draft instead.
         if !draft.files.isEmpty, !(await attach(draft.files, to: id)) {
-            if !text.isEmpty { drafts[id] = text }
+            restoreDraft(text, in: id)
             return
         }
         let attachments = pendingAttachments[id]?.count ?? 0
-        if !(await send(text, to: id, expectedAttachments: attachments)), !text.isEmpty { drafts[id] = text }
+        if !(await send(text, to: id, expectedAttachments: attachments)) { restoreDraft(text, in: id) }
     }
 
     /// Brings Relay forward. With a recipient the conversation is opened (or started)
@@ -555,7 +594,8 @@ final class MessagesStore {
         panel.allowedContentTypes = [.image, .movie, .audio, .pdf, .vCard, .data]
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
-        Task { await attach(urls) }
+        let id = selectedID
+        Task { await attach(urls, to: id) }
     }
 
     /// Puts files into Google's box for the conversation. True if all of them went in.
@@ -723,7 +763,14 @@ final class MessagesStore {
 
     // MARK: - Applying bridge snapshots
 
+    /// True once the page has delivered a real (non-empty) list since it last (re)loaded.
+    @ObservationIgnored private var pageListSeen = false
+
     private func apply(conversations new: [Conversation]) {
+        // A reloading page reports an empty list: that is "not loaded yet", not "no conversations".
+        // Taking it would erase the local copy and make every unread conversation look new.
+        if new.isEmpty, !pageListSeen, !conversations.isEmpty { return }
+        if !new.isEmpty { pageListSeen = true }
         if hasBaseline {
             for conversation in new where shouldNotify(conversation, previous: lastSeen[conversation.id]) {
                 notifications.notify(about: conversation)
@@ -785,7 +832,9 @@ final class MessagesStore {
                 threadCache[evict] = nil
             }
         }
-        if selectedID == nil || showWebInterface { selectedID = id }
+        // Follow the page only while Google's own interface is on screen: otherwise a
+        // just-deleted conversation, or the previous one, would come back.
+        if showWebInterface, newMessage == nil { selectedID = id }
         // Drop optimistic bubbles that Google Messages now shows.
         if var pending = pendingSends[id], !pending.isEmpty {
             let recent = new.messages.suffix(15).filter(\.outgoing).map(\.text)

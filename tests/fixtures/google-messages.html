@@ -64,7 +64,12 @@
         overlay.innerHTML = '<mat-dialog-container role="dialog"><p>Delete this conversation?</p><button>Cancel</button><button>Move to trash</button></mat-dialog-container>';
         const [cancel, del] = overlay.querySelectorAll('button');
         cancel.addEventListener('click', () => overlay.remove());
-        del.addEventListener('click', () => { delete convs[id]; overlay.remove(); render(); });
+        del.addEventListener('click', () => {
+          const saved = convs[id];
+          delete convs[id]; overlay.remove(); render();
+          // Google redrawing its list: the row comes back, nothing was deleted.
+          if (window.__fixtureDeleteFlicker) setTimeout(() => { convs[id] = saved; render(); }, 500);
+        });
       });
     }
     function renderThread() {
@@ -140,7 +145,12 @@
       if (window.__fixtureAcceptsPaste !== false) {
         box.addEventListener('paste', (e) => {
           const files = [...(e.clipboardData?.files || [])];
-          if (files.length) { e.preventDefault(); addFiles(files); }
+          if (files.length) {
+            e.preventDefault();
+            // A big file: the preview only appears after a while.
+            if (window.__fixtureSlowPaste) setTimeout(() => addFiles(files), window.__fixtureSlowPaste);
+            else addFiles(files);
+          }
         });
       }
       // The attach button creates a file input on demand and clicks it.
@@ -239,7 +249,7 @@
             found.map((c, i) => `<mw-contact-list-item data-i="${i}"><button><div>${c.name}</div><div>${c.number}</div></button></mw-contact-list-item>`).join('');
           sug.querySelector('mw-contact-selector-button button')?.addEventListener('click', () => {
             const known = contacts.find((c) => c.number.replace(/\D/g, '').endsWith(digits));
-            openNew(known && window.__fixtureNumberShowsContact ? known.name : value);
+            openNew(window.__fixtureOpensOther ? 'Someone Else' : known && window.__fixtureNumberShowsContact ? known.name : value);
           });
           sug.querySelectorAll('mw-contact-list-item').forEach((el) =>
             el.querySelector('button').addEventListener('click', () => openNew(found[Number(el.dataset.i)].name))

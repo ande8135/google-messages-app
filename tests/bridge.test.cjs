@@ -238,6 +238,8 @@ test('reports failure instead of success when nothing gets typed', async () => {
     document.execCommand = () => false;
     // Simulate a composer that ignores every way of setting text.
     Object.defineProperty(Node.prototype, 'textContent', { set() {}, get() { return ''; }, configurable: true });
+    const appendChild = Node.prototype.appendChild;
+    Node.prototype.appendChild = function (child) { return this.isContentEditable ? child : appendChild.call(this, child); };
   });
   const err = await page.evaluate(() => window.__relay.sendMessage('101', 'nope').then(() => null, (e) => e.message));
   assert.match(err || '', /Could not type into/);
@@ -363,7 +365,7 @@ test('hands off to real input when Google ignores scripted presses, and a real c
   await page.mouse.click(target.button.x, target.button.y);
   const state = await page.evaluate(() => window.__relay.sendState());
   assert.equal(state.composerChars, 0);
-  assert.ok(state.outgoing > result.outgoingBefore);
+  assert.ok(state.tailOutgoing && state.tail !== result.tailBefore);
   await settle();
   assert.equal(latest('thread').messages.at(-1).text, 'Needs a real click');
   await page.close();
@@ -679,5 +681,83 @@ test('a group whose header is shortened differently from its list name can still
   assert.equal((await lastMessage()).text, 'Hello group');
   const target = await page.evaluate(() => window.__relay.sendTarget('404', '', 0));
   assert.equal(target.ok, true);
+  await page.close();
+});
+
+// ---------- Second review ----------
+
+test('text with different capitals or lost line breaks is not accepted as the message', async () => {
+  await load(undefined, () => { window.__fixtureRequiresTrusted = true; });
+  await page.evaluate(() => window.__relay.sendMessage('101', 'Meet at 5\nBring the car', { trustedFallback: true, expectedAttachments: 0 }));
+  assert.equal((await page.evaluate(() => window.__relay.sendTarget('101', 'Meet at 5\nBring the car', 0))).ok, true);
+  await typeIntoGoogleBox('meet at 5\nBring the car');
+  assert.equal((await page.evaluate(() => window.__relay.sendTarget('101', 'Meet at 5\nBring the car', 0))).problem, 'text');
+  await typeIntoGoogleBox('Meet at 5 Bring the car');
+  assert.equal((await page.evaluate(() => window.__relay.sendTarget('101', 'Meet at 5\nBring the car', 0))).problem, 'text');
+  await page.close();
+});
+
+test('a multi-line message keeps its line breaks', async () => {
+  await load(undefined, () => { window.__fixtureRequiresTrusted = true; });
+  await page.evaluate(() => window.__relay.sendMessage('101', 'one\ntwo', { trustedFallback: true, expectedAttachments: 0 }));
+  assert.equal((await page.evaluate(() => window.__relay.sendTarget('101', 'one\ntwo', 0))).ok, true);
+  assert.equal(await page.evaluate(() => document.querySelector('[data-e2e-message-input-box]').innerText.trim()), 'one\ntwo');
+  await page.close();
+});
+
+test('older messages loading at the top are not mistaken for a send', async () => {
+  await load(undefined, () => { window.__fixtureRequiresTrusted = true; });
+  const result = await page.evaluate(() => window.__relay.sendMessage('101', 'Not yet sent', { trustedFallback: true, expectedAttachments: 0 }));
+  assert.equal(result.needsTrustedInput, true);
+  await page.evaluate(() => {
+    const first = document.querySelector('mws-message-wrapper');
+    const old = document.createElement('mws-message-wrapper');
+    old.setAttribute('msg-id', 'older1');
+    old.setAttribute('is-outgoing', 'true');
+    first.before(old);
+  });
+  const state = await page.evaluate(() => window.__relay.sendState());
+  assert.equal(state.tail, result.tailBefore);
+  assert.equal(await page.evaluate(() => window.__relay.loadOlder()), false); // not while sending
+  await page.close();
+});
+
+test('a number never opens a conversation with someone else', async () => {
+  await load(undefined, () => { window.__fixtureOpensOther = true; });
+  const err = await page.evaluate(() => window.__relay.startConversation('+1 555 0100').then(() => null, (e) => e.message));
+  assert.match(err, /different conversation/);
+  await page.close();
+});
+
+test('a delete is not reported when the row comes back', async () => {
+  await load(undefined, () => { window.__fixtureDeleteFlicker = true; });
+  await settle();
+  await page.evaluate(() => window.__relay.deletePrepare('202'));
+  await page.evaluate(() => window.__relay.deleteOpen('202'));
+  const result = await page.evaluate(() => window.__relay.deleteChoose('202'));
+  assert.equal(result.done, false);
+  assert.equal(result.unconfirmed, true);
+  await page.close();
+});
+
+test('a slow attachment is attached once, not once per method', async () => {
+  await load(undefined, () => { window.__fixtureSlowPaste = 3000; });
+  const b64 = Buffer.from('big').toString('base64');
+  await page.evaluate((b) => window.__relay.attachFiles('101', [{ name: 'big.bin', type: 'application/octet-stream', base64: b }]), b64);
+  assert.deepEqual(await page.evaluate(() => window.__attached), ['big.bin:application/octet-stream:3']);
+  assert.equal((await page.evaluate(() => window.__relay.sendState())).attachments, 1);
+  await page.close();
+});
+
+test('no conversation list is reported while the page is not ready', async () => {
+  await load();
+  await settle();
+  const before = events.filter((e) => e.type === 'conversations').length;
+  await page.evaluate(() => document.body.insertAdjacentHTML('afterbegin', '<mw-authentication></mw-authentication>'));
+  await page.evaluate(() => window.__relay.flush());
+  await settle();
+  const after = events.filter((e) => e.type === 'conversations');
+  assert.equal(after.length, before);
+  assert.equal(latest('conversations').length, 3);
   await page.close();
 });

@@ -608,8 +608,8 @@
     const banner = textOf(q(document, SEL.banner)).slice(0, 200);
     const snap = {
       phase: { phase: p, banner },
-      conversations: p === 'ready' ? scrapeConversations() : [],
     };
+    if (p === 'ready') snap.conversations = scrapeConversations();
     if (p !== 'ready') snap.thread = { conversationId: null, title: null, messages: [], canSend: false, typing: false };
     else if (observeThread) snap.thread = scrapeThread();
     return snap;
@@ -964,7 +964,11 @@
     const init = { inputType: 'insertText', data: value, bubbles: true, cancelable: true };
     const notCanceled = el.dispatchEvent(new InputEvent('beforeinput', init));
     if (!notCanceled && composerText(el) === clean(value)) return 'beforeinput';
-    el.textContent = value;
+    el.textContent = '';
+    value.split('\n').forEach((line, i) => {
+      if (i) el.appendChild(document.createElement('br'));
+      if (line) el.appendChild(document.createTextNode(line));
+    });
     const range = document.createRange();
     range.selectNodeContents(el);
     range.collapse(false);
@@ -1298,8 +1302,27 @@
   }
 
   /** The composer's full text, with picture-emoji turned back into characters. */
-  const composerFullText = (el) => (el ? (el.isContentEditable ? textWithEmoji(el) : clean(el.value)) : '');
-  const sameText = (a, b) => normName(a) === normName(b);
+  const composerFullText = (el) => {
+    if (!el) return '';
+    if (!el.isContentEditable) return el.value || '';
+    const emoji = [...el.querySelectorAll(EMOJI_IMG)].filter((i) => emojiLabel(i));
+    if (!emoji.length) return el.innerText || '';
+    const copy = el.cloneNode(true);
+    for (const img of copy.querySelectorAll(EMOJI_IMG)) img.replaceWith(copy.ownerDocument.createTextNode(emojiLabel(img)));
+    return copy.textContent || '';
+  };
+  // Exact except for spacing: capitals, punctuation and line breaks must all match.
+  const bodyKey = (t) =>
+    (t || '')
+      .replace(/[\u200b-\u200f\u202a-\u202e]/g, '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((l) => l.replace(/[ \t\u00a0]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{2,}/g, '\n')
+      .trim();
+  const sameBody = (a, b) => bodyKey(a) === bodyKey(b);
+  const sameText = (a, b) => normName(a) === normName(b); // names and numbers only
 
   /**
    * Is the composer exactly what Relay means to send, to the right conversation?
@@ -1309,7 +1332,7 @@
     if (!showing(id)) return 'conversation';
     const box = q(document, SEL.composeInput);
     if (!box) return 'no message box';
-    if (!sameText(composerFullText(box), body || '')) return 'text';
+    if (!sameBody(composerFullText(box), body || '')) return 'text';
     if (typeof expectedAttachments === 'number' && attachmentCount() !== expectedAttachments) return 'attachments';
     return null;
   }
@@ -1352,9 +1375,30 @@
       composerChars: composerText(q(document, SEL.composeInput)).length,
       attachments: attachmentCount(),
       outgoing: outgoingCount(),
+      tail: tailKey(),
+      tailOutgoing: tailInfo().outgoing,
     };
   }
   const outgoingCount = () => document.querySelectorAll('[is-outgoing="true"]').length;
+  /**
+   * The newest message on screen: its id, and whether it is yours. A send shows up as a
+   * new outgoing message at the very end. (A count would also rise when older messages
+   * load at the top, and call an unsent message sent.)
+   */
+  function tailInfo() {
+    const all = qa(document, SEL.messageWrapper);
+    const last = all[all.length - 1];
+    if (!last) return { key: '', outgoing: false };
+    const id = last.getAttribute('msg-id') || last.getAttribute('data-e2e-message-id') || '';
+    return { key: id || `t:${textOf(last).slice(0, 40)}`, outgoing: isOutgoing(last) };
+  }
+  const tailKey = () => tailInfo().key;
+  const newOutgoingSince = (before) => {
+    const t = tailInfo();
+    return t.outgoing && t.key !== before;
+  };
+  /** True while a send is running: older messages are not loaded meanwhile. */
+  let sendingUntil = 0;
 
   function pressEnter(el) {
     for (const type of ['keydown', 'keypress', 'keyup']) {
@@ -1442,6 +1486,19 @@
    * with real macOS input events.
    */
   async function sendMessage(id, body, options = {}) {
+    sendingUntil = Date.now() + 15000;
+    try {
+      const result = await sendMessageNow(id, body, options);
+      if (!result || !result.needsTrustedInput) sendingUntil = 0;
+      return result;
+    } catch (e) {
+      sendingUntil = 0;
+      throw e;
+    }
+  }
+  const endSend = () => { sendingUntil = 0; return true; };
+
+  async function sendMessageNow(id, body, options = {}) {
     if (!id) throw new Error('No conversation to send to.');
     body = body || '';
     if (!(await openConversation(id))) {
@@ -1480,16 +1537,16 @@
     // 3. Type the message and check the box holds exactly it.
     if (body) {
       const method = setNativeValue(input, body);
-      await waitFor(() => sameText(composerFullText(input), body), 1000);
+      await waitFor(() => sameBody(composerFullText(input), body), 1000);
       log('debug', `sendMessage: typed via ${method}, composer has ${composerText(input).length} chars`);
       if (!composerFullText(input)) throw new Error('Could not type into the Google Messages message box.');
-      if (!sameText(composerFullText(input), body)) {
+      if (!sameBody(composerFullText(input), body)) {
         throw new Error('Google’s message box didn’t end up holding exactly your message, so nothing was sent.');
       }
     }
     const hadText = !!body;
     const attachmentsBefore = attachmentCount();
-    const outgoingBefore = outgoingCount();
+    const tailBefore = tailKey();
     if (!hadText && !attachmentsBefore && !sendReady) {
       throw new Error('Nothing to send: Google Messages has no text or attachment in the message box.');
     }
@@ -1497,7 +1554,7 @@
     // 4. Last check, then press Send.
     const button = (await waitFor(visibleEnabled, 3000)) || null;
     assertShowing(id, 'sending');
-    if (body && !sameText(composerFullText(input), body)) throw new Error('Google’s message box changed before Send, so nothing was sent.');
+    if (body && !sameBody(composerFullText(input), body)) throw new Error('Google’s message box changed before Send, so nothing was sent.');
     if (button) {
       log('debug', 'sendMessage: pressing Send');
       pressButton(button);
@@ -1512,12 +1569,12 @@
         currentConversationId() === id &&
         ((hadText && !composerText(input)) ||
           (attachmentsBefore > 0 && attachmentCount() === 0) ||
-          outgoingCount() > outgoingBefore),
+          newOutgoingSince(tailBefore)),
       options.trustedFallback ? 2000 : 5000
     );
     if (!sent && options.trustedFallback) {
       log('info', 'sendMessage: Google ignored the scripted press; asking Relay for real input');
-      return { sent: false, needsTrustedInput: true, outgoingBefore, hadText, attachmentsBefore };
+      return { sent: false, needsTrustedInput: true, tailBefore, hadText, attachmentsBefore };
     }
     if (!sent) {
       throw new Error(
@@ -1678,6 +1735,10 @@
       return true;
     };
     const changed = () => waitFor(() => attachmentSignature() !== before, 2000);
+    // A big file can take a while to show up. Once files have been handed to the page, give
+    // them time to appear before trying another way, or the same files would be added twice.
+    let fed = false;
+    const arrivedLate = async () => (fed ? !!(await waitFor(() => attachmentSignature() !== before, 8000)) : false);
     const feedInput = (input) => {
       input.files = makeDataTransfer(files).files;
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1688,11 +1749,14 @@
     const existing = q(document, SEL.fileInput);
     if (existing) {
       feedInput(existing);
+      fed = true;
       if (await changed()) return attached('existing file input');
     }
 
     // 2. Paste into the message box (Google Messages accepts pasted images).
+    if (await arrivedLate()) return attached('existing file input (slowly)');
     try {
+      fed = true;
       box.dispatchEvent(
         new ClipboardEvent('paste', { clipboardData: makeDataTransfer(files), bubbles: true, cancelable: true })
       );
@@ -1702,7 +1766,9 @@
     }
 
     // 3. Drop onto the composer.
+    if (await arrivedLate()) return attached('paste (slowly)');
     try {
+      fed = true;
       const target = q(document, SEL.composeRoot) || box;
       const dt = makeDataTransfer(files);
       for (const type of ['dragenter', 'dragover', 'drop']) {
@@ -1714,6 +1780,7 @@
     }
 
     // 4. Click the attach button and capture the file input it creates.
+    if (await arrivedLate()) return attached('drop (slowly)');
     const buttons = qa(document, SEL.pickerButton);
     const labels = buttons.map((b) => b.getAttribute('aria-label') || '?');
     const attachButton = buttons.find((b) => ATTACH_LABEL.test(b.getAttribute('aria-label') || ''));
@@ -1721,9 +1788,11 @@
       const input = await captureFileInput(() => attachButton.click());
       if (input) {
         feedInput(input);
+        fed = true;
         if (await changed()) return attached('attach button');
       }
     }
+    if (await arrivedLate()) return attached('a slow earlier attempt');
     throw new Error(
       `Could not attach the file. Try View ▸ Show Google Messages Web. (compose buttons: ${labels.join(', ') || 'none'})`
     );
@@ -1731,7 +1800,8 @@
 
   /** Google's suggestions on the new-conversation screen, outermost elements only. */
   function contactSuggestions() {
-    const all = qa(document, SEL.contactSuggestion).filter(isVisible);
+    // Every kind of row ("Send to <number>" and contact rows), not just the first kind found.
+    const all = [...new Set(SEL.contactSuggestion.flatMap((sel) => [...document.querySelectorAll(sel)]))].filter(isVisible);
     return all.filter((el) => !all.some((other) => other !== el && other.contains(el)));
   }
   const suggestionLines = (el) =>
@@ -1786,24 +1856,26 @@
     }
     const choice = matching[0];
     const target = choice.matches('button, [role="button"], a') ? choice : choice.querySelector('button, [role="button"], a') || choice;
-    const expectedLines = suggestionLines(choice);
+    // Read the names on the matching rows now: they go away when Google opens the conversation.
+    const known = matching.flatMap(suggestionLines);
     target.click();
 
     const id = await waitFor(currentConversationId, 10000);
     if (!id) throw new Error(`Could not start a conversation with “${recipient}”.`);
-    // The conversation Google opened must be the one asked for.
-    await waitFor(() => q(document, SEL.threadHeader), 3000);
-    const header = normName(headerName());
-    const known = matching.flatMap(suggestionLines);
+    // The conversation Google opened must be the one asked for. With no header to read,
+    // fall back to the name in the conversation list; with neither, don't go on.
+    await waitFor(() => normName(headerName()) || normName(listNameOf(id)), 4000);
+    const header = normName(headerName()) || normName(listNameOf(id));
+    if (!header) {
+      throw new Error(`Relay couldn’t confirm who Google Messages opened for “${recipient}”, so nothing was sent.`);
+    }
+    // For a number the header is that number, or a name Google showed on a matching suggestion.
     const headerIsNumber = /^[\d\s()+\-.]+$/.test(header);
-    const confirmed =
-      !header ||
-      known.includes(header) ||
-      expectedLines.some((l) => samePhoneNumber(l, header)) ||
-      (isNumber
-        ? // A number Google files under a contact's name shows the name; a number must match.
-          (headerIsNumber ? samePhoneNumber(header, recipient) : true)
-        : header === normName(recipient));
+    const confirmed = isNumber
+      ? headerIsNumber
+        ? samePhoneNumber(header, recipient)
+        : known.includes(header)
+      : header === normName(recipient);
     if (!confirmed) {
       log('error', 'startConversation: the conversation Google opened does not match the recipient');
       throw new Error(`Google Messages opened a different conversation than “${recipient}”, so nothing was sent.`);
@@ -1937,7 +2009,17 @@
   async function deleteChoose(id) {
     const st = deleteState;
     if (!st || st.id !== id) throw new Error('Relay lost track of which conversation to delete, so nothing was deleted.');
-    const gone = () => !conversationItemOf(id);
+    const gone = () => !conversationItemOf(id) && !!document.querySelector(SEL.conversationList.join(','));
+    // Google redraws its list, so a row can vanish for a moment: it counts as deleted only
+    // if it stays away.
+    const staysGone = async () => {
+      const until = Date.now() + 1300;
+      while (Date.now() < until) {
+        if (!gone()) return false;
+        await sleep(100);
+      }
+      return gone();
+    };
     if (!st.itemPressed) {
       const menuItem = await waitFor(deleteMenuItem, 1500);
       if (!menuItem) {
@@ -1955,7 +2037,7 @@
     }
     // Google may ask to confirm, or may just do it.
     const next = await waitFor(() => (gone() ? 'gone' : deleteConfirmButton()), 2500);
-    if (next === 'gone') return { done: true };
+    if (next === 'gone') return (await staysGone()) ? { done: true } : { done: false, unconfirmed: true };
     if (!next) {
       // The scripted press was ignored: hand back the menu item (still ours) for a real click.
       const menuItem = deleteMenuItem();
@@ -1964,11 +2046,11 @@
     }
     log('info', 'delete: confirming');
     pressButton(next);
-    if (await waitFor(gone, 2500)) return { done: true };
+    if (await waitFor(gone, 2500)) return (await staysGone()) ? { done: true } : { done: false, unconfirmed: true };
     const again = deleteConfirmButton();
     const point = again && clickPoint(again);
     if (point) return { done: false, stage: 'confirm', option: point };
-    return { done: gone() };
+    return { done: false, unconfirmed: true };
   }
 
   async function fetchImage(src) {
@@ -1996,6 +2078,7 @@
   }
 
   function loadOlder() {
+    if (Date.now() < sendingUntil) return false;
     const first = q(document, SEL.messageWrapper);
     let el = first && first.parentElement;
     while (el && el !== document.body) {
@@ -2028,6 +2111,7 @@
     sendMessage: command('sendMessage', ['composeInput', 'sendButton'], sendMessage),
     sendTarget,
     sendState,
+    endSend,
     closeConversation,
     attachFiles: command('attachFiles', ['fileInput'], attachFiles),
     removeAttachments: command('removeAttachments', ['composeRoot'], removeAttachments),

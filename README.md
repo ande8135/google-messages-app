@@ -160,6 +160,9 @@ Relay drives Google's page for you, so every action that sends, deletes or react
 - **Deleting.** Relay first closes any menu or dialog that's already open, or stops if it can't. It uses only the menu its own ⋮ press opened (the one named by `aria-controls`). It confirms only the dialog that appears after that.
 - **Reactions.** Only the menu that belongs to the chosen message is used.
 - **Removing an attachment.** Relay never removes one by position. It empties Google's box and attaches the rest again.
+- **"Sent" means a new message of yours at the end of the conversation.** Older messages loading at the top never count, and a delete counts only if the conversation stays out of Google's list.
+- **The text must match exactly** (capitals, punctuation, line breaks) before Send is pressed.
+- **Notification replies and Mark as Read** return Google's page to the conversation you're viewing afterwards, and are skipped if files are waiting in another conversation.
 - **Real clicks** land only on a visible element that is on top at that point, never on a hidden or zero-size one.
 
 ## Tests

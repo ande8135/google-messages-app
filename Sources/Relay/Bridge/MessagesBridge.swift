@@ -108,7 +108,8 @@ final class MessagesBridge: NSObject {
     private func recoverIfNotConnected(reason: String) {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            guard let self, self.lastPhase != .ready else { return }
+            // Never reload while you're signing in or pairing: it would reset what you entered.
+            guard let self, self.lastPhase == .loading || self.lastPhase == .offline else { return }
             Log.info("Not connected 4 s after \(reason); reloading Google Messages", category: "web")
             self.reload()
         }
@@ -183,10 +184,11 @@ final class MessagesBridge: NSObject {
                 conversationID: conversationID,
                 text: text,
                 expectedAttachments: expectedAttachments,
-                outgoing: (state["outgoingBefore"] as? NSNumber)?.intValue ?? 0,
+                tail: state["tailBefore"] as? String ?? "",
                 hadText: (state["hadText"] as? Bool) ?? !text.isEmpty,
                 attachments: (state["attachmentsBefore"] as? NSNumber)?.intValue ?? 0
             )
+            defer { Task { @MainActor in _ = try? await self.call("endSend", "endSend()", logFailures: false) } }
             try await sendWithRealInput(baseline)
         }
     }
@@ -197,7 +199,8 @@ final class MessagesBridge: NSObject {
         var conversationID: String
         var text: String
         var expectedAttachments: Int
-        var outgoing: Int
+        /// Id of the newest message before sending; a send is a new outgoing message after it.
+        var tail: String
         var hadText: Bool
         var attachments: Int
     }
@@ -341,7 +344,7 @@ final class MessagesBridge: NSObject {
             step = try await call("deleteChoose", "deleteChoose(id)", ["id": conversationID]) as? [String: Any]
         }
         guard (step?["done"] as? Bool) == true else {
-            throw BridgeError.action("Google Messages didn’t delete the conversation. Use View ▸ Show Google Messages Web to delete it there.")
+            throw BridgeError.action("Google Messages couldn’t confirm the conversation was deleted. Check Google Messages (View ▸ Show Google Messages Web) before trying again.")
         }
         Log.info("delete: conversation deleted", category: "bridge")
     }
@@ -525,11 +528,12 @@ final class MessagesBridge: NSObject {
             // Evidence from another conversation proves nothing about this send.
             guard (state["conversationId"] as? String) == baseline.conversationID else { return .conversationChanged }
             let chars = (state["composerChars"] as? NSNumber)?.intValue ?? -1
-            let outgoing = (state["outgoing"] as? NSNumber)?.intValue ?? 0
+            let tail = state["tail"] as? String ?? ""
+            let tailOutgoing = (state["tailOutgoing"] as? Bool) ?? false
             let attachments = (state["attachments"] as? NSNumber)?.intValue ?? -1
             if baseline.hadText && chars == 0 { return .sent }
             if baseline.attachments > 0 && attachments == 0 { return .sent }
-            if outgoing > baseline.outgoing { return .sent }
+            if tailOutgoing, tail != baseline.tail { return .sent }
         }
         return .notYet
     }
@@ -584,6 +588,8 @@ final class MessagesBridge: NSObject {
     }
 
     func loadOlderMessages() {
+        // Never while an action runs: loading older messages must not look like a send.
+        guard !actionRunning else { return }
         webView.evaluateJavaScript("window.__relay && window.__relay.loadOlder && window.__relay.loadOlder();", in: nil, in: Self.world, completionHandler: nil)
     }
 

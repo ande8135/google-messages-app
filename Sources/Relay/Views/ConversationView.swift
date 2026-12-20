@@ -27,7 +27,7 @@ struct ConversationView: View {
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            loadURLs(from: providers)
+            loadURLs(from: providers, into: conversation.id)
             return true
         }
         .navigationTitle(conversation.name)
@@ -51,13 +51,14 @@ struct ConversationView: View {
         }
     }
 
-    private func loadURLs(from providers: [NSItemProvider]) {
+    /// Files go to the conversation they were dropped on, however long they take to load.
+    private func loadURLs(from providers: [NSItemProvider], into conversationID: String) {
         Task {
             var urls: [URL] = []
             for provider in providers {
                 if let url = await Self.fileURL(from: provider) { urls.append(url) }
             }
-            await store.attach(urls)
+            await store.attach(urls, to: conversationID)
         }
     }
 
