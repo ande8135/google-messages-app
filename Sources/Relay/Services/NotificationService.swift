@@ -1,5 +1,5 @@
 import AppKit
-import UserNotifications
+@preconcurrency import UserNotifications
 
 /// Identifiers shared with the nonisolated delegate callbacks.
 private enum NotificationIDs {
