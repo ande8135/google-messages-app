@@ -132,8 +132,18 @@ You can always use ⌥⌘G to work in Google's own interface in the meantime.
 - **Dock menu:** right-click Relay's Dock icon for New Message and your unread conversations.
 - **`sms:` links:** Relay can open `sms:` and `smsto:` links (a number only; any text becomes a
   draft and is never sent for you). macOS keeps Messages as the default, so to use Relay,
-  set it yourself, e.g. with [duti](https://github.com/moretension/duti):
-  `duti -s <bundle id> sms` (see `defaults read /Applications/Relay.app/Contents/Info CFBundleIdentifier`).
+  set it yourself with [duti](https://github.com/moretension/duti) (`brew install duti`).
+  Relay's bundle ID is `app.relay.messages`:
+
+  ```zsh
+  duti -s app.relay.messages sms
+  duti -s app.relay.messages smsto
+  ```
+
+  To check it, or to find the bundle ID of any app:
+  `osascript -e 'id of app "Relay"'` (or
+  `defaults read /Applications/Relay.app/Contents/Info CFBundleIdentifier`).
+  To go back to Messages: `duti -s com.apple.MobileSMS sms`.
 - **Services menu:** select text anywhere (or files in Finder) ▸ Services ▸ **Send with Relay**, then
   choose who it's for. If it doesn't appear right after installing, log out and in again,
   or run `/System/Library/CoreServices/pbs -update`.
