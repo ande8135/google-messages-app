@@ -92,6 +92,7 @@ struct RelayCommands: Commands {
                     let timings = store.loadTimings
                     report += "\n\nLoad timings (oldest first):\n"
                     report += timings.isEmpty ? "  none yet. Open a conversation first.\n" : timings.map { "  \($0)\n" }.joined()
+                    report += "\nRecent log (last 60 lines):\n" + Log.recentLines(60) + "\n"
                     Log.info("Diagnostics:\n\(report)", category: "diagnostics")
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(report, forType: .string)
