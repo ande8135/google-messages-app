@@ -157,8 +157,13 @@ struct MessageListView: View {
             }
             .onPreferenceChange(ThreadBottomKey.self) { maxY in
                 bottomOffset = maxY
-                if isSettled { isNearBottom = maxY.map { $0 - viewportHeight < 120 } ?? false }
+                // macOS 15+ reads the real scroll position below; this estimate is only for macOS 14.
+                if !Self.hasScrollGeometry, isSettled { isNearBottom = maxY.map { $0 - viewportHeight < 120 } ?? false }
             }
+            .modifier(ScrollPositionTracker { distance in
+                // Exactly how far the end of the thread is below the visible area.
+                if isSettled { isNearBottom = distance < 60 }
+            })
             .onPreferenceChange(ThreadTopKey.self) { minY in
                 topOffset = minY
                 // Top of the thread scrolled into view: ask Google for older messages.
@@ -218,6 +223,11 @@ struct MessageListView: View {
     private var messagesFitOnScreen: Bool {
         guard let topOffset, let bottomOffset else { return false }
         return bottomOffset - topOffset <= viewportHeight
+    }
+
+    private static var hasScrollGeometry: Bool {
+        if #available(macOS 15.0, *) { return true }
+        return false
     }
 
     private static let space = "relay.thread"
@@ -283,4 +293,23 @@ private struct ThreadBottomKey: PreferenceKey {
 private struct ThreadViewportKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// Reports how far the bottom of the scrolled content is below the bottom of the visible
+/// area (0 when the newest message is in view). Uses the scroll view's own geometry (macOS 15+).
+private struct ScrollPositionTracker: ViewModifier {
+    let onChange: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                let bottomEdge = geometry.contentSize.height + geometry.contentInsets.bottom
+                return bottomEdge - (geometry.contentOffset.y + geometry.containerSize.height)
+            } action: { _, distance in
+                onChange(distance)
+            }
+        } else {
+            content
+        }
+    }
 }
