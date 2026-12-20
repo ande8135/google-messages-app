@@ -115,4 +115,13 @@ final class MessageLinksTests: XCTestCase {
         XCTAssertFalse(MessageLinks.hasLinks(in: "Lunch tomorrow?"))
         XCTAssertFalse(MessageLinks.hasLinks(in: ""))
     }
+
+final class SpacingFreeTests: XCTestCase {
+    func testCollapsesWhitespaceSoSentMessagesMatchTheirPendingCopy() {
+        XCTAssertEqual(
+            MessagesStore.spacingFree("Are you coming?  If so,\n bring   food "),
+            MessagesStore.spacingFree("Are you coming? If so, bring food")
+        )
+        XCTAssertNotEqual(MessagesStore.spacingFree("Hello"), MessagesStore.spacingFree("hello"))
+    }
 }

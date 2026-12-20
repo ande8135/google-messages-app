@@ -851,6 +851,11 @@ final class MessagesStore {
     }
 
     /// The last few characters of a conversation ID: enough to tell them apart.
+    /// Text with every run of whitespace (spaces, tabs, line breaks) reduced to one space.
+    nonisolated static func spacingFree(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     private func shortID(_ id: String) -> String { "…" + id.suffix(6) }
 
     private func apply(thread new: ThreadSnapshot) {
@@ -877,8 +882,9 @@ final class MessagesStore {
         if showWebInterface, newMessage == nil { selectedID = id }
         // Drop optimistic bubbles that Google Messages now shows.
         if var pending = pendingSends[id], !pending.isEmpty {
-            let recent = new.messages.suffix(15).filter(\.outgoing).map(\.text)
-            pending.removeAll { recent.contains($0.text) }
+            // Google's copy has its spacing collapsed, so compare without regard to spacing.
+            let recent = Set(new.messages.suffix(15).filter(\.outgoing).map { Self.spacingFree($0.text) })
+            pending.removeAll { recent.contains(Self.spacingFree($0.text)) }
             pendingSends[id] = pending
         }
     }
