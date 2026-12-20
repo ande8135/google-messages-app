@@ -1368,13 +1368,30 @@
     return { sent: true, method: button ? 'button' : 'enter' };
   }
 
+  const decodeBase64 = (b64) => {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  };
+
+  /** Files sent in pieces by the native side (stageChunk), keyed by staging id. */
+  const staged = new Map();
+  function stageChunk(stagedId, chunk) {
+    if (!staged.has(stagedId)) staged.set(stagedId, []);
+    staged.get(stagedId).push(decodeBase64(chunk));
+    return true;
+  }
+  function discardStaged(ids) {
+    for (const id of ids || []) staged.delete(id);
+    return true;
+  }
+
   function makeDataTransfer(files) {
     const dt = new DataTransfer();
     for (const f of files) {
-      const bin = atob(f.base64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      dt.items.add(new File([bytes], f.name, { type: f.type || 'application/octet-stream' }));
+      const parts = f.stagedId ? staged.get(f.stagedId) || [] : [decodeBase64(f.base64)];
+      dt.items.add(new File(parts, f.name, { type: f.type || 'application/octet-stream' }));
     }
     return dt;
   }
@@ -1467,6 +1484,14 @@
   const ATTACH_LABEL = /attach|file|media|photo|image|gallery|upload|picture/i;
 
   async function attachFiles(id, files) {
+    try {
+      return await attachFilesNow(id, files);
+    } finally {
+      discardStaged((files || []).map((f) => f.stagedId).filter(Boolean));
+    }
+  }
+
+  async function attachFilesNow(id, files) {
     if (id && !(await openConversation(id))) throw new Error('Could not open the conversation.');
     const box = await waitFor(() => q(document, SEL.composeInput), 4000);
     if (!box) throw new Error('The message box was not found (Google may have changed its page).');
@@ -1615,6 +1640,8 @@
     fetchImage,
     loadOlder,
     setObserveThread,
+    stageChunk,
+    discardStaged,
   };
 
   log('info', `bridge loaded on ${location.pathname} (phase=${phase()})`);

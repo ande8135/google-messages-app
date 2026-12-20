@@ -361,17 +361,21 @@ final class MessagesStore {
 
     func attach(_ urls: [URL]) async {
         guard let id = selectedID, !urls.isEmpty else { return }
-        let maxBytes = 100 * 1024 * 1024
-        var files: [OutgoingFile] = []
-        for url in urls {
-            guard let data = try? Data(contentsOf: url) else { continue }
-            guard data.count <= maxBytes else {
-                showError("\(url.lastPathComponent) is too large to send.")
-                continue
+        // Read from disk off the main thread: these can be large.
+        let (files, tooLarge) = await Task.detached(priority: .userInitiated) { () -> ([OutgoingFile], [String]) in
+            let maxBytes = 100 * 1024 * 1024
+            var files: [OutgoingFile] = []
+            var tooLarge: [String] = []
+            for url in urls {
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                guard size <= maxBytes else { tooLarge.append(url.lastPathComponent); continue }
+                guard let data = try? Data(contentsOf: url) else { continue }
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                files.append(OutgoingFile(name: url.lastPathComponent, mimeType: mime, data: data))
             }
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            files.append(OutgoingFile(name: url.lastPathComponent, mimeType: mime, data: data))
-        }
+            return (files, tooLarge)
+        }.value
+        for name in tooLarge { showError("\(name) is too large to send (limit 100 MB).") }
         guard !files.isEmpty else { return }
         do {
             try await bridge.attach(files, to: id)
@@ -527,14 +531,7 @@ final class MessagesStore {
     }
 
     private func shouldNotify(_ conversation: Conversation, previous: Conversation?) -> Bool {
-        guard !conversation.fromMe else { return false }
-        let isNew: Bool
-        if let previous {
-            isNew = previous.snippet != conversation.snippet || (!previous.unread && conversation.unread)
-        } else {
-            isNew = conversation.unread
-        }
-        guard isNew else { return false }
+        guard AlertRules.isNewIncoming(conversation, previous: previous) else { return false }
         // Don't alert for the conversation the user is looking at.
         let onScreen = isLooking && selectedID == conversation.id
         Log.info(

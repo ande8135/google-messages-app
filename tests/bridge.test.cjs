@@ -255,6 +255,18 @@ test('attaches through the on-demand file input when paste is not supported', as
   await page.close();
 });
 
+test('attaches a file sent in pieces', async () => {
+  await load();
+  const whole = Buffer.from('hello, chunked world');
+  const pieces = [whole.subarray(0, 9), whole.subarray(9)].map((b) => b.toString('base64'));
+  await page.evaluate((ps) => {
+    for (const p of ps) window.__relay.stageChunk('s1', p);
+  }, pieces);
+  await page.evaluate(() => window.__relay.attachFiles('101', [{ name: 'c.txt', type: 'text/plain', stagedId: 's1' }]));
+  assert.deepEqual(await page.evaluate(() => window.__attached), ['c.txt:text/plain:20']);
+  await page.close();
+});
+
 test('diagnose reports selectors and structure without message text', async () => {
   await load();
   await page.evaluate(() => window.__relay.openConversation('101'));

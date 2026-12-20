@@ -131,7 +131,8 @@ You can always use ⌥⌘G to work in Google's own interface in the meantime.
 
 ```zsh
 npm install && npx playwright install chromium   # once
-npm test
+npm test    # the page bridge, against a mock Google Messages page
+swift test  # Swift logic: navigation rules, alert rules, models, attachment chunking
 ```
 
 ## Limitations

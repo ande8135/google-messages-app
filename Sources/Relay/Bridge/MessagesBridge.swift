@@ -365,11 +365,23 @@ final class MessagesBridge: NSObject {
     }
 
     func attach(_ files: [OutgoingFile], to conversationID: String) async throws {
-        let payload: [[String: String]] = files.map {
-            ["name": $0.name, "type": $0.mimeType, "base64": $0.data.base64EncodedString()]
-        }
         Log.info("Attaching \(files.count) file(s) to conversation \(conversationID)", category: "bridge")
-        _ = try await call("attachFiles", "attachFiles(id, files)", ["id": conversationID, "files": payload])
+        // Files travel in ~1.5 MB pieces: one giant base64 string would need several
+        // times the file's size in memory on both sides.
+        var staged: [[String: String]] = []
+        do {
+            for file in files {
+                let stagedID = UUID().uuidString
+                for chunk in AttachmentChunks.base64Chunks(of: file.data) {
+                    _ = try await call("stageChunk", "stageChunk(stagedId, chunk)", ["stagedId": stagedID, "chunk": chunk], logFailures: false)
+                }
+                staged.append(["name": file.name, "type": file.mimeType, "stagedId": stagedID])
+            }
+            _ = try await call("attachFiles", "attachFiles(id, files)", ["id": conversationID, "files": staged])
+        } catch {
+            _ = try? await call("discardStaged", "discardStaged(ids)", ["ids": staged.compactMap { $0["stagedId"] }], logFailures: false)
+            throw error
+        }
     }
 
     /// Starts (or opens) a conversation with a phone number or contact name;
@@ -559,26 +571,12 @@ final class MessagesBridge: NSObject {
         }
     }
 
-    /// Pages that may be shown in the signed-in web view: Google Messages and Google sign-in.
-    private static let appHosts: Set<String> = [
-        "messages.google.com", "accounts.google.com", "accounts.youtube.com", "myaccount.google.com",
-    ]
-
-    private static func isAppPage(_ url: URL?) -> Bool {
-        guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-        return appHosts.contains(host)
-    }
-
-    /// Other Google sign-in/consent pages reached by redirects while signing in.
-    /// (`googleusercontent.com`, which serves user content, is deliberately not included.)
-    private static func isGoogleSignInHost(_ url: URL?) -> Bool {
-        guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-        return host == "google.com" || host.hasSuffix(".google.com")
-    }
+    private static func isAppPage(_ url: URL?) -> Bool { NavigationPolicy.isAppPage(url) }
+    private static func isGoogleSignInHost(_ url: URL?) -> Bool { NavigationPolicy.isGoogleSignInHost(url) }
 
     /// Opens a link in the default browser, for schemes that are safe to hand to the system.
     private static func openExternally(_ url: URL) {
-        guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto", "tel", "sms"].contains(scheme) else {
+        guard NavigationPolicy.isSafeExternalScheme(url) else {
             Log.error("Blocked a link with scheme \(url.scheme ?? "none")", category: "web")
             return
         }
