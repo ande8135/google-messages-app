@@ -229,18 +229,21 @@ struct MessageImageView: View {
     private static let maxSize = CGSize(width: 280, height: 320)
 
     /// The photo's size scaled to fit the bounds, so its frame hugs it exactly.
-    private static func displaySize(for image: NSImage) -> CGSize {
-        let size = image.size
+    private static func displaySize(for image: NSImage) -> CGSize { displaySize(for: image.size) }
+
+    private static func displaySize(for size: CGSize) -> CGSize {
         guard size.width > 0, size.height > 0 else { return CGSize(width: 200, height: 150) }
         let scale = min(maxSize.width / size.width, maxSize.height / size.height, 1)
         return CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
     }
 
     var body: some View {
+        // Straight from memory when there (rows are rebuilt as you scroll), so nothing flashes.
+        let shown = image ?? store.cachedImage(for: source)
         Group {
-            if let image {
-                let size = Self.displaySize(for: image)
-                Image(nsImage: image)
+            if let shown {
+                let size = Self.displaySize(for: shown)
+                Image(nsImage: shown)
                     .resizable()
                     .frame(width: size.width, height: size.height)
                     .overlay(alignment: .bottomTrailing) {
@@ -265,9 +268,11 @@ struct MessageImageView: View {
                         Button("Save Photo…") { Task { await store.saveImage(source) } }
                     }
             } else if !failed {
+                // The photo's real size when known, so the row doesn't change height once it loads.
+                let placeholder = store.knownImageSize(for: source).map(Self.displaySize(for:)) ?? CGSize(width: 200, height: 150)
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(.quaternary)
-                    .frame(width: 200, height: 150)
+                    .frame(width: placeholder.width, height: placeholder.height)
                     .overlay { ProgressView().controlSize(.small) }
             }
             // A photo that can't be loaded (e.g. Google's own upload preview) is left out.

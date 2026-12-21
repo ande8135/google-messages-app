@@ -54,6 +54,7 @@ final class MessagesStore {
     /// Conversations opened at least once since launch.
     @ObservationIgnored private var openedSinceLaunch: Set<String> = []
     @ObservationIgnored private let imageCache = NSCache<NSString, NSImage>()
+    @ObservationIgnored private var imageSizes: [String: CGSize] = [:]
 
     init() {
         Prefs.registerDefaults()
@@ -704,10 +705,22 @@ final class MessagesStore {
 
     // MARK: - Images
 
+    /// A photo already in memory, so a row that scrolls back into view can show it at once
+    /// (a placeholder first would change the row's height and make the thread jump).
+    func cachedImage(for source: String) -> NSImage? {
+        imageCache.object(forKey: source as NSString)
+    }
+
+    /// The size a photo had when it was last shown, to size its placeholder the same.
+    func knownImageSize(for source: String) -> CGSize? {
+        imageSizes[source]
+    }
+
     func image(for source: String) async -> NSImage? {
         if let cached = imageCache.object(forKey: source as NSString) { return cached }
         guard let data = await bridge.imageData(for: source), let image = NSImage(data: data) else { return nil }
         imageCache.setObject(image, forKey: source as NSString, cost: data.count)
+        imageSizes[source] = image.size
         return image
     }
 
