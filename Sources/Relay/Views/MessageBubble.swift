@@ -240,6 +240,7 @@ struct MessageImageView: View {
     var body: some View {
         // Straight from memory when there (rows are rebuilt as you scroll), so nothing flashes.
         let shown = image ?? store.cachedImage(for: source)
+        let hidden = failed || store.hasFailedImage(source)
         Group {
             if let shown {
                 let size = Self.displaySize(for: shown)
@@ -267,7 +268,7 @@ struct MessageImageView: View {
                         Button("Copy Photo") { Task { await store.copyImage(source) } }
                         Button("Save Photo…") { Task { await store.saveImage(source) } }
                     }
-            } else if !failed {
+            } else if !hidden {
                 // The photo's real size when known, so the row doesn't change height once it loads.
                 let placeholder = store.knownImageSize(for: source).map(Self.displaySize(for:)) ?? CGSize(width: 200, height: 150)
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

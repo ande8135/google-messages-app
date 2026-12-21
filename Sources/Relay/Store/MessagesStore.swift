@@ -55,6 +55,7 @@ final class MessagesStore {
     @ObservationIgnored private var openedSinceLaunch: Set<String> = []
     @ObservationIgnored private let imageCache = NSCache<NSString, NSImage>()
     @ObservationIgnored private var imageSizes: [String: CGSize] = [:]
+    @ObservationIgnored private var failedImages: [String: Date] = [:]
 
     init() {
         Prefs.registerDefaults()
@@ -716,9 +717,29 @@ final class MessagesStore {
         imageSizes[source]
     }
 
+    /// A photo that couldn't be loaded stays hidden for a while (not retried on every rebuilt row,
+    /// which would make the row pop in and out), then may be tried again.
+    func hasFailedImage(_ source: String) -> Bool {
+        guard let when = failedImages[source] else { return false }
+        return Date.now.timeIntervalSince(when) < 30
+    }
+
+    /// Loads photos one at a time in the background so scrolling never waits on them.
+    func prefetchImages(_ sources: [String]) async {
+        for source in sources.prefix(60) {
+            if Task.isCancelled { return }
+            if imageCache.object(forKey: source as NSString) != nil || hasFailedImage(source) { continue }
+            _ = await image(for: source)
+        }
+    }
+
     func image(for source: String) async -> NSImage? {
         if let cached = imageCache.object(forKey: source as NSString) { return cached }
-        guard let data = await bridge.imageData(for: source), let image = NSImage(data: data) else { return nil }
+        if hasFailedImage(source) { return nil }
+        guard let data = await bridge.imageData(for: source), let image = NSImage(data: data) else {
+            failedImages[source] = .now
+            return nil
+        }
         imageCache.setObject(image, forKey: source as NSString, cost: data.count)
         imageSizes[source] = image.size
         return image

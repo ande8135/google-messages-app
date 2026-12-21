@@ -85,18 +85,18 @@ struct MessageListView: View {
     @State private var isNearBottom = true
     /// Positions of the thread's first and last markers. Nil while a marker isn't
     /// built, which in a lazy stack means it is scrolled far out of view.
-    @State private var topOffset: CGFloat?
-    @State private var bottomOffset: CGFloat?
-    @State private var viewportHeight: CGFloat = 0
+    /// (Held in a plain box: these change on every scroll frame, and writing view state that
+    /// often re-runs the whole thread body, which makes the rows flicker while you scroll.)
+    @State private var readings = ScrollReadings()
+    @State private var fitsOnScreen = false
     /// The scroll view's own distance reading (macOS 15+), and what it reads when the thread
     /// is scrolled all the way down. That resting value isn't 0 (toolbar insets), so it is
     /// measured once the thread has been scrolled to its end, and the button follows the
     /// difference.
-    @State private var rawDistance: CGFloat = 0
     @State private var restingDistance: CGFloat = 0
     /// Set when you scroll yourself: automatic pinning and calibration then stand down.
     @State private var userScrolled = false
-    private var distanceFromBottom: CGFloat { rawDistance - restingDistance }
+    private var distanceFromBottom: CGFloat { readings.rawDistance - restingDistance }
     /// Asks the thread to scroll to its true end (see `ThreadEndScroller`).
     @State private var endRequest = ScrollRequest()
 
@@ -164,23 +164,26 @@ struct MessageListView: View {
             })
             .defaultScrollAnchor(.bottom)
             .onPreferenceChange(ThreadViewportKey.self) { height in
-                viewportHeight = height
+                readings.viewportHeight = height
+                updateFits()
             }
             .onPreferenceChange(ThreadBottomKey.self) { maxY in
-                bottomOffset = maxY
+                readings.bottomOffset = maxY
+                updateFits()
                 // macOS 15+ reads the real scroll position below; this estimate is only for macOS 14.
-                if !Self.hasScrollGeometry, isSettled { isNearBottom = maxY.map { $0 - viewportHeight < 120 } ?? false }
+                if !Self.hasScrollGeometry, isSettled { isNearBottom = maxY.map { $0 - readings.viewportHeight < 120 } ?? false }
             }
             .modifier(ThreadEndScroller(request: endRequest))
             .modifier(ScrollPositionTracker(onChange: { distance in
-                rawDistance = distance
+                readings.rawDistance = distance
                 if isSettled { isNearBottom = distance - restingDistance < 24 }
             }, onUserScroll: {
                 userScrolled = true
             }))
 
             .onPreferenceChange(ThreadTopKey.self) { minY in
-                topOffset = minY
+                readings.topOffset = minY
+                updateFits()
                 // Top of the thread scrolled into view: ask Google for older messages.
                 guard isSettled, anchorBeforeOlder == nil, let minY, minY > -40, !isNearBottom || messagesFitOnScreen else { return }
                 anchorBeforeOlder = messages.first?.id
@@ -212,6 +215,11 @@ struct MessageListView: View {
                 isNearBottom = userScrolled ? distanceFromBottom < 24 : true
                 isSettled = true
             }
+            .task(id: messages.count) {
+                // Fetch the thread's photos (newest first) so each is in memory, with its size
+                // known, before its row is built while scrolling up.
+                await store.prefetchImages(Array(messages.flatMap(\.images).reversed()))
+            }
             .task(id: anchorBeforeOlder) {
                 // Nothing older arrived (start of the conversation): re-arm later.
                 guard anchorBeforeOlder != nil else { return }
@@ -225,21 +233,21 @@ struct MessageListView: View {
     /// bottom". (Lazy rows change height as they are built, so an early reading can be off.)
     private func calibrateAtEnd(_ proxy: ScrollViewProxy) async {
         userScrolled = false
-        var last = rawDistance
+        var last = readings.rawDistance
         var steady = 0
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(80))
             // You took over: don't pull the view back, and don't record this as "the bottom".
             if userScrolled { return }
-            if abs(rawDistance - last) < 0.5 {
+            if abs(readings.rawDistance - last) < 0.5 {
                 steady += 1
                 if steady >= 4 { break }
             } else {
                 steady = 0
-                last = rawDistance
+                last = readings.rawDistance
             }
         }
-        restingDistance = rawDistance
+        restingDistance = readings.rawDistance
     }
 
     /// Scrolls to the very end of the thread (the scrollbar fully down).
@@ -264,11 +272,11 @@ struct MessageListView: View {
             var previous: CGFloat?
             for step in 0..<24 {
                 try? await Task.sleep(for: .milliseconds(step == 0 ? 0 : 80))
-                if step >= 3, Self.hasScrollGeometry, let previous, abs(rawDistance - previous) < 0.5 {
-                    restingDistance = rawDistance
+                if step >= 3, Self.hasScrollGeometry, let previous, abs(readings.rawDistance - previous) < 0.5 {
+                    restingDistance = readings.rawDistance
                     break
                 }
-                previous = rawDistance
+                previous = readings.rawDistance
                 scrollToEnd(proxy, animated: step == 0)
                 if step >= 3, !Self.hasScrollGeometry { break }
             }
@@ -278,8 +286,17 @@ struct MessageListView: View {
 
     /// Short threads fit without scrolling; then the top is always "visible".
     private var messagesFitOnScreen: Bool {
-        guard let topOffset, let bottomOffset else { return false }
-        return bottomOffset - topOffset <= viewportHeight
+        fitsOnScreen
+    }
+
+    private func updateFits() {
+        let fits: Bool
+        if let top = readings.topOffset, let bottom = readings.bottomOffset {
+            fits = bottom - top <= readings.viewportHeight
+        } else {
+            fits = false
+        }
+        if fits != fitsOnScreen { fitsOnScreen = fits }
     }
 
     private static var hasScrollGeometry: Bool {
@@ -335,6 +352,14 @@ struct MessageListView: View {
         guard let b, b.kind == .message else { return false }
         return a.outgoing == b.outgoing && a.sender == b.sender
     }
+}
+
+/// Scroll readings that change every frame; deliberately not observable.
+private final class ScrollReadings {
+    var topOffset: CGFloat?
+    var bottomOffset: CGFloat?
+    var viewportHeight: CGFloat = 0
+    var rawDistance: CGFloat = 0
 }
 
 private struct ThreadTopKey: PreferenceKey {
