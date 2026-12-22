@@ -343,14 +343,13 @@ final class MessagesStore {
         }
     }
 
-    /// Google's page has one message box, so files can only wait in the conversation it is
-    /// showing. Forget files listed for any other conversation (Google dropped them), and make
-    /// the open one's list match Google's box. An undercounted box is never taken as empty:
-    /// only "nothing attached at all" clears the list.
+    /// Google keeps a conversation's waiting files when you switch away and back, so the names
+    /// Relay recorded for other conversations are kept too. When a conversation is opened, its
+    /// list is checked against Google's box: the same count keeps the names, an empty box
+    /// clears them, and any other count means Google holds files Relay can't name. An
+    /// undercounted box is never taken as empty: only "nothing attached at all" clears the list.
     private func syncAttachments() async {
         guard let box = await bridge.boxState() else { return }
-        for other in pendingAttachments.keys where other != box.conversationID { pendingAttachments[other] = nil }
-        pendingAttachmentURLs = pendingAttachmentURLs.filter { $0.key == box.conversationID }
         guard let id = box.conversationID else { return }
         let known = pendingAttachments[id]?.count ?? 0
         if !box.filesPresent {
