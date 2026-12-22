@@ -115,6 +115,7 @@ final class MessageLinksTests: XCTestCase {
         XCTAssertFalse(MessageLinks.hasLinks(in: "Lunch tomorrow?"))
         XCTAssertFalse(MessageLinks.hasLinks(in: ""))
     }
+}
 
 final class ConversationSearchTests: XCTestCase {
     private let conversations = [
