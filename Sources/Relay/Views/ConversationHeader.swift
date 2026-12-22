@@ -24,5 +24,23 @@ struct ConversationHeader: View {
         .padding(.horizontal, 60)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .top) { fade }
+    }
+
+    /// Fades the thread out as it scrolls up under the title bar, so the header and
+    /// toolbar buttons stay readable over messages and photos.
+    private var fade: some View {
+        let background = Color(nsColor: .textBackgroundColor)
+        return LinearGradient(
+            stops: [
+                .init(color: background, location: 0),
+                .init(color: background.opacity(0.85), location: 0.55),
+                .init(color: background.opacity(0), location: 1),
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: 96)
+        .accessibilityHidden(true)
     }
 }

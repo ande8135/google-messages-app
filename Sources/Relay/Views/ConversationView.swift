@@ -132,7 +132,6 @@ struct MessageListView: View {
                 .padding(.bottom, 12)
                 .animation(.easeOut(duration: 0.2), value: typing)
             }
-            .softTopScrollEdge()
             .overlay(alignment: .bottomTrailing) {
                 if isSettled, !isNearBottom, !messagesFitOnScreen {
                     Button {

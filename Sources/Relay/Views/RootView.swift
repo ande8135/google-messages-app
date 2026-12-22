@@ -85,7 +85,9 @@ struct MainSplitView: View {
                         .padding(.top, showsHeader ? ConversationHeader.overhang + 14 : 8)
                 }
             }
-            .hidingToolbarBackgroundBeforeTahoe()
+            // The system's title bar background would cover the conversation header, and its
+            // edge never lines up with the sidebar's. The header draws its own fade instead.
+            .toolbarBackground(.hidden, for: .windowToolbar)
             .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea())
             // Leading edge of the detail column, where Apple Messages has it.
             .toolbar {
