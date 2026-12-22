@@ -81,13 +81,25 @@ struct MainSplitView: View {
 
                 if store.phase == .offline || !store.banner.isEmpty {
                     StatusBanner(text: store.banner.isEmpty ? "Waiting for network…" : store.banner)
-                        .padding(.top, 8)
+                        // Clear of the conversation header when there is one.
+                        .padding(.top, showsHeader ? ConversationHeader.overhang + 14 : 8)
                 }
             }
             // No separate shade (and line) behind the detail's title bar: it would start a few
             // points left of where the sidebar's edge is drawn below it, and the two never line up.
             .toolbarBackground(.hidden, for: .windowToolbar)
             .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea())
+            // Leading edge of the detail column, where Apple Messages has it.
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        store.isComposingNew = true
+                    } label: {
+                        Label("New Message", systemImage: "square.and.pencil")
+                    }
+                    .help("New Message (⌘N)")
+                }
+            }
         }
         .searchable(text: $store.searchText, placement: .sidebar, prompt: "Search")
         .overlay {
@@ -97,6 +109,10 @@ struct MainSplitView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: store.imageViewer)
+    }
+
+    private var showsHeader: Bool {
+        store.newMessage == nil && store.selectedConversation != nil
     }
 }
 
@@ -109,8 +125,7 @@ struct StatusBanner: View {
             .lineLimit(2)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(.regularMaterial, in: Capsule())
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+            .glassSurface(in: Capsule())
     }
 }
 

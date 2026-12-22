@@ -90,7 +90,7 @@ struct ImageViewerOverlay: View {
                         .foregroundStyle(.white.opacity(0.8))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .glassSurface(in: Capsule())
                 }
                 Spacer()
                 viewerButton("Open in Preview", systemImage: "arrow.up.forward.app") {
@@ -126,7 +126,8 @@ struct ImageViewerOverlay: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 32, height: 32)
-                .background(.ultraThinMaterial, in: Circle())
+                .contentShape(Circle())
+                .glassSurface(in: Circle(), interactive: true)
         }
         .buttonStyle(.plain)
         .help(title)
@@ -139,7 +140,8 @@ struct ImageViewerOverlay: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(.ultraThinMaterial, in: Circle())
+                .contentShape(Circle())
+                .glassSurface(in: Circle(), interactive: true)
         }
         .buttonStyle(.plain)
         .opacity(enabled ? 1 : 0)

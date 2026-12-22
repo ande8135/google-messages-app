@@ -44,7 +44,10 @@ own app, not as a browser tab.
 
 ## Features
 
-- Conversation list with photos or initials, unread dots, snippets, times and search (⌘F)
+- Conversation list with photos or initials, unread dots, snippets, times, search (⌘F)
+  and an unread-only filter
+- Liquid Glass composer, header and floating controls on macOS 26 Tahoe (built with
+  Xcode 26 or later); translucent materials on macOS 14 and 15
 - Message thread with grouped bubbles, date separators, Delivered/Read status, a
   typing indicator, inline photos, clickable links, large
   emoji-only messages, and earlier messages loaded as you scroll up

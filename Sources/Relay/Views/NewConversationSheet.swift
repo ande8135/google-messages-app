@@ -25,14 +25,15 @@ struct NewConversationSheet: View {
             }
 
             HStack(spacing: 8) {
-                Text("To:").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 TextField("Name or phone number", text: $recipient)
                     .textFieldStyle(.plain)
                     .focused($isFocused)
                     .onSubmit(start)
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.6)))
+            .glassSurface(in: Capsule())
 
             if !matches.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {

@@ -116,6 +116,29 @@ final class MessageLinksTests: XCTestCase {
         XCTAssertFalse(MessageLinks.hasLinks(in: ""))
     }
 
+final class ConversationSearchTests: XCTestCase {
+    private let conversations = [
+        Conversation(id: "1", name: "Alex Kim", snippet: "See you soon", timestamp: "",
+                     unread: false, fromMe: false, isGroup: false, avatarURL: nil),
+        Conversation(id: "2", name: "Sam Lee", snippet: "Lunch?", timestamp: "",
+                     unread: true, fromMe: false, isGroup: false, avatarURL: nil),
+    ]
+
+    private func ids(matching query: String) -> [String] {
+        MessagesStore.matching(query, in: conversations).map(\.id)
+    }
+
+    func testBlankSearchListsEverything() {
+        XCTAssertEqual(ids(matching: "  "), ["1", "2"])
+    }
+
+    func testMatchesNameOrSnippetIgnoringCase() {
+        XCTAssertEqual(ids(matching: "alex"), ["1"])
+        XCTAssertEqual(ids(matching: "LUNCH"), ["2"])
+        XCTAssertEqual(ids(matching: "zebra"), [])
+    }
+}
+
 final class SpacingFreeTests: XCTestCase {
     func testCollapsesWhitespaceSoSentMessagesMatchTheirPendingCopy() {
         XCTAssertEqual(

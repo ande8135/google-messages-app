@@ -6,6 +6,8 @@ struct SidebarView: View {
     @State private var conversationToDelete: Conversation?
 
     var body: some View {
+        @Bindable var store = store
+
         List(selection: Binding(get: { store.selectedID }, set: { store.select($0) })) {
             ForEach(store.filteredConversations) { conversation in
                 ConversationRow(conversation: conversation, unread: store.isUnread(conversation))
@@ -51,17 +53,28 @@ struct SidebarView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if store.filteredConversations.isEmpty {
-                ContentUnavailableView.search(text: store.searchText)
+                if store.showsUnreadOnly, store.searchText.isEmpty {
+                    ContentUnavailableView("No Unread Messages", systemImage: "checkmark.message")
+                } else {
+                    ContentUnavailableView.search(text: store.searchText)
+                }
             }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button {
-                    store.isComposingNew = true
+                Menu {
+                    Picker("Show", selection: $store.showsUnreadOnly) {
+                        Text("All Messages").tag(false)
+                        Text("Unread Messages").tag(true)
+                    }
+                    .pickerStyle(.inline)
                 } label: {
-                    Label("New Message", systemImage: "square.and.pencil")
+                    Label("Filter", systemImage: store.showsUnreadOnly
+                        ? "line.3.horizontal.decrease.circle.fill"
+                        : "line.3.horizontal.decrease")
                 }
-                .help("New Message (⌘N)")
+                .menuIndicator(.hidden)
+                .help("Filter conversations")
             }
         }
     }
