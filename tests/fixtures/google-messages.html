@@ -1,0 +1,274 @@
+<!doctype html>
+<!-- Minimal stand-in for Google Messages for Web, matching the markup bridge.js expects. -->
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+  <mws-conversations-list>
+    <a href="/web/conversations/new" data-e2e-start-button>Start chat</a>
+    <nav id="list"></nav>
+  </mws-conversations-list>
+  <main id="main"></main>
+  <script>
+    const convs = {
+      '101': { name: 'Ada Lovelace', unread: true, msgs: [
+        { id: 'm1', out: false, text: 'Hi there', aria: 'Ada said: Hi there. Received on Friday at 1:05 PM.' },
+        { id: 'm2', out: true, text: 'Hello Ada', status: '2:41 PM · Read', aria: 'You said: Hello Ada. Sent Today at 2:41 pm.', img: 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==', brokenImg: true, reactions: [
+          ['❤️', 'Lynn Chaffey, Mom'],
+          ['👍', 'You'],
+        ] },
+        { id: 'm3', out: false, text: 'Lunch tomorrow?' },
+      ]},
+      '202': { name: 'Grace Hopper', unread: false, msgs: [
+        { id: 'e1', out: false, text: '', bigEmoji: '🙃' },
+        { id: 'e0', out: false, text: '', lottie: 'https://fonts.gstatic.com/s/e/notoemoji/latest/1f60d/lottie.json' },
+        { id: 'e2', out: false, text: 'Mixed <img aria-label="😀" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="16" height="16"> text' },
+        { id: 'g1', out: true, text: 'See you soon' },
+      ] },
+      // Group chat. Names come from the avatar on the last message of a run (Alice)
+      // or from the accessibility label (Bob), the two layouts senderOf() handles.
+      '404': { name: 'Alice, Bob', group: true, unread: false, msgs: [
+        { id: 'x1', out: false, text: 'First from Alice' },
+        { id: 'x2', out: false, text: 'Second from Alice', avatar: 'Alice' },
+        { id: 'x3', out: true, text: 'Mine' },
+        { id: 'x4', out: false, text: 'Hey all', aria: 'Bob said: Hey all' },
+        { id: 'x5', out: false, text: 'Bob again' },
+      ]},
+    };
+    const lastText = (c) => c.msgs.at(-1) || { text: '', out: false };
+    function renderList() {
+      document.getElementById('list').innerHTML = Object.entries(convs).map(([id, c]) => `
+        <mws-conversation-list-item>
+          <a class="list-item ${c.unread && !window.__fixtureUnreadByWeight ? 'unread' : ''}" href="/web/conversations/${id}">
+            ${c.group ? '<mws-conversation-avatar><mws-group-avatar></mws-group-avatar></mws-conversation-avatar>' : `<mws-avatar><img src="https://lh3.googleusercontent.com/${id}.png"></mws-avatar>`}
+            <h2 class="name">${c.name}</h2>
+            <mws-conversation-snippet style="font-weight:${c.unread ? 700 : 400}">${lastText(c).out ? 'You: ' : ''}${lastText(c).text}</mws-conversation-snippet>
+            <mws-relative-timestamp>${id === '202' ? '<span>Friday</span><span class="sr" style="position:absolute;clip:rect(0 0 0 0)">Fri</span>' : '2:45 PM'}</mws-relative-timestamp>
+          </a>
+          <button class="more" data-id="${id}" aria-label="More options for ${c.name}" style="opacity:0">⋮</button>
+        </mws-conversation-list-item>`).join('');
+      for (const btn of document.querySelectorAll('mws-conversation-list-item .more')) {
+        btn.addEventListener('click', () => openItemMenu(btn.dataset.id));
+      }
+    }
+    // Like Google: a ⋮ menu in an overlay, then a confirmation dialog.
+    function openItemMenu(id) {
+      document.querySelector('.cdk-overlay-container')?.remove();
+      const overlay = document.createElement('div');
+      overlay.className = 'cdk-overlay-container';
+      overlay.innerHTML = `<div class="mat-mdc-menu-panel" role="menu" id="menu-${id}"><button role="menuitem">Archive</button><button role="menuitem" data-e2e-conversation-delete>Move to trash</button></div>`;
+      document.body.appendChild(overlay);
+      // Like Material's menu trigger: the open menu is named by aria-controls.
+      if (window.__fixtureAriaControls) document.querySelector(`.more[data-id="${id}"]`)?.setAttribute('aria-controls', `menu-${id}`);
+      overlay.querySelectorAll('[role=menuitem]')[1].addEventListener('click', () => {
+        if (window.__fixtureNoConfirm) { delete convs[id]; overlay.remove(); render(); return; }
+        overlay.innerHTML = '<mat-dialog-container role="dialog"><p>Delete this conversation?</p><button>Cancel</button><button>Move to trash</button></mat-dialog-container>';
+        const [cancel, del] = overlay.querySelectorAll('button');
+        cancel.addEventListener('click', () => overlay.remove());
+        del.addEventListener('click', () => {
+          const saved = convs[id];
+          delete convs[id]; overlay.remove(); render();
+          // Google redrawing its list: the row comes back, nothing was deleted.
+          if (window.__fixtureDeleteFlicker) setTimeout(() => { convs[id] = saved; render(); }, 500);
+        });
+      });
+    }
+    function renderThread() {
+      const m = location.pathname.match(/conversations\/(\w+)/);
+      const main = document.getElementById('main');
+      if (!m || !convs[m[1]]) { main.innerHTML = ''; return; }
+      const c = convs[m[1]];
+      c.unread = false;
+      main.innerHTML = `
+        <mws-conversation-header><h2>${c.name}</h2></mws-conversation-header>
+        <div class="scroller" style="overflow-y:auto;height:100px">
+          <mws-tombstone-message-wrapper>Today 2:40 PM</mws-tombstone-message-wrapper>
+          ${c.msgs.map((x) => `
+            <mws-message-wrapper msg-id="${x.id}" is-outgoing="${x.out}">
+              ${x.avatar ? `<mws-avatar><img alt="${x.avatar}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></mws-avatar>` : ''}
+              ${x.lottie ? `<mws-message-part-router><mws-lottie-animation data-src="${x.lottie}"></mws-lottie-animation></mws-message-part-router>` : ''}
+              ${x.bigEmoji ? `<mws-message-part-router><img aria-label="${x.bigEmoji}" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="64" height="64"></mws-message-part-router>` : ''}
+              <mws-message-actions><mw-message-reactions-menu><button aria-label="Message reactions selector" data-e2e-message-reactions-menu data-react="${x.id}">☺</button></mw-message-reactions-menu><button aria-label="Reply">↩</button></mws-message-actions>
+              <mws-text-message-part ${x.aria ? `aria-label="${x.aria}"` : ''}><div class="text-msg-content">${x.text}</div></mws-text-message-part>
+              ${x.img ? `<mws-image-message-part><img src="${x.img}">${x.brokenImg ? '<img src="blob:https://messages.google.com/revoked">' : ''}</mws-image-message-part>` : ''}
+              ${x.status ? `<mws-message-status>${x.status}</mws-message-status>` : ''}
+              ${x.reactions ? `<mw-message-reactions-display>${x.reactions.map(([e, who], i) => `<span class="reaction" data-e2e-reaction tabindex="0"><span class="mat-mdc-tooltip-trigger msg-reactions-bubble" data-e2e-reaction-emoji aria-describedby="tip-${x.id}-${i}" cdk-describedby-host><img aria-label="${e}" data-is-emoji src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="16" height="16"></span></span>`).join('')}</mw-message-reactions-display>` : ''}
+            </mws-message-wrapper>`).join('')}
+          <div style="height:400px"></div>
+        </div>
+        <mws-message-compose data-e2e-message-input>
+          <div class="input-area">
+            <mws-message-compose-picker-buttons>
+              <button data-e2e-picker-button aria-label="Emoji">😀</button>
+              <button data-e2e-picker-button aria-label="Attach files">📎</button>
+            </mws-message-compose-picker-buttons>
+            <mws-autosize-textarea class="input">
+              <div class="input is-empty" contenteditable="true" role="textbox" data-e2e-message-input-box></div>
+            </mws-autosize-textarea>
+            <!-- Google also renders a hidden inline Send button; clicking it does nothing. -->
+            <mws-message-send-button class="inline-send-button" style="display:none"><div class="container">
+              <button data-e2e-send-text-button aria-label="Send SMS">Send</button>
+            </div></mws-message-send-button>
+          </div>
+          <mws-message-send-button class="floating-button"><div class="container"><mw-message-send-button>
+            <button class="send-button mat-mdc-button-disabled" data-e2e-send-text-button aria-label="Send SMS" disabled>Send</button>
+          </mw-message-send-button></div></mws-message-send-button>
+          <div class="previews"></div>
+        </mws-message-compose>`;
+      const box = main.querySelector('[data-e2e-message-input-box]');
+      const btn = main.querySelector('.floating-button button[data-e2e-send-text-button]');
+      const previews = main.querySelector('.previews');
+      let pendingFiles = [];
+      const refresh = () => {
+        // Like Google's Angular component: state only updates on input events.
+        const enabled = !!box.innerText.trim() || pendingFiles.length > 0;
+        btn.disabled = !enabled;
+        btn.classList.toggle('mat-mdc-button-disabled', !enabled);
+        box.classList.toggle('is-empty', !box.innerText.trim());
+      };
+      box.addEventListener('input', refresh);
+      const addFiles = (files) => {
+        pendingFiles.push(...files);
+        window.__attached = pendingFiles.map((f) => `${f.name}:${f.type}:${f.size}`);
+        renderPreviews();
+      };
+      const renderPreviews = () => {
+        window.__attached = pendingFiles.map((f) => `${f.name}:${f.type}:${f.size}`);
+        previews.innerHTML = pendingFiles
+          .map((_, i) => `<div class="attachment-preview"><img src="blob:preview"><button data-i="${i}" aria-label="Remove attachment">×</button></div>`)
+          .join('');
+        previews.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+          pendingFiles.splice(Number(b.dataset.i), 1);
+          renderPreviews();
+        }));
+        refresh();
+      };
+      if (window.__fixtureAcceptsPaste !== false) {
+        box.addEventListener('paste', (e) => {
+          const files = [...(e.clipboardData?.files || [])];
+          if (files.length) {
+            e.preventDefault();
+            // A big file: the preview only appears after a while.
+            if (window.__fixtureSlowPaste) setTimeout(() => addFiles(files), window.__fixtureSlowPaste);
+            else addFiles(files);
+          }
+        });
+      }
+      // The attach button creates a file input on demand and clicks it.
+      main.querySelector('[aria-label="Attach files"]').addEventListener('click', () => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.addEventListener('change', () => addFiles([...input.files]));
+        input.click();
+      });
+      // __fixtureRequiresTrusted: like Google, ignore scripted clicks and keys.
+      const trustedOnly = (e) => window.__fixtureRequiresTrusted && !e.isTrusted;
+      box.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || trustedOnly(e) || !box.innerText.trim()) return;
+        e.preventDefault();
+        btn.disabled = false;
+        btn.dispatchEvent(new CustomEvent('fixture-send'));
+      });
+      btn.addEventListener('fixture-send', () => send());
+      btn.addEventListener('click', (e) => {
+        if (trustedOnly(e) || window.__fixtureButtonIgnoresClicks) return;
+        send();
+      });
+      const send = () => {
+        if (btn.disabled) return;
+        c.msgs.push({ id: 'm' + Date.now(), out: true, text: box.innerText.trim() || '[attachment]' });
+        box.textContent = '';
+        pendingFiles = [];
+        render();
+      };
+      const tips = c.msgs.flatMap((x) => (x.reactions || []).map(([, who], i) => `<div id="tip-${x.id}-${i}" class="cdk-describedby-message">${who}</div>`)).join('');
+      let container = document.getElementById('cdk-describedby-message-container');
+      if (!container) {
+        container = document.createElement('div');
+        container.id = 'cdk-describedby-message-container';
+        container.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;visibility:hidden';
+        document.body.appendChild(container);
+      }
+      container.innerHTML = tips;
+      renderList();
+    }
+    function render() { renderList(); renderThread(); }
+    // Reaction menu: an overlay with one button per emoji, like Material's cdk overlay.
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('[data-more]')) return;
+      const opener = e.target.closest('[data-react]');
+      const pick = e.target.closest('[data-pick]');
+      if (opener) {
+        document.querySelector('mw-message-reactions-selector')?.remove();
+        const pane = document.createElement('mw-message-reactions-selector');
+        const emojiButtons = (list) => list.map((m) => `<button aria-label="${m}" data-pick="${m}" data-for="${opener.dataset.react}">${m}</button>`).join('');
+        pane.innerHTML = emojiButtons(['😍', '😂', '👍']) + '<button aria-label="More reactions" data-more>+</button>';
+        pane.addEventListener('click', (ev) => {
+          if (ev.target.closest('[data-more]')) { ev.stopPropagation(); pane.innerHTML = emojiButtons(['😡', '🙃']); }
+        });
+        opener.closest('mws-message-wrapper').appendChild(pane);
+      } else if (pick) {
+        const m = Object.values(convs).flatMap((c) => c.msgs).find((x) => x.id === pick.dataset.for);
+        m.reactions = [...(m.reactions || []), [pick.dataset.pick, 'You']];
+        document.querySelector('mw-message-reactions-selector')?.remove();
+        render();
+      }
+    });
+    // Escape closes menus and dialogs, like Material (unless a test says it doesn't).
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || window.__fixtureEscapeIgnored) return;
+      document.querySelectorAll('mw-message-reactions-selector').forEach((n) => n.remove());
+      document.querySelector('.cdk-overlay-container')?.remove();
+    });
+    const contacts = [
+      { name: 'Chris Evans', number: '+1 555 010 0001' },
+      { name: 'Chris Evans', number: '+1 555 010 0002' },
+      { name: 'Chris Pratt', number: '+1 555 010 0003' },
+      { name: 'Dana Scully', number: '+1 555 010 0004' },
+    ];
+    let nextId = 303;
+    function openNew(name) {
+      const id = String(nextId++);
+      convs[id] = { name, unread: false, msgs: [] };
+      history.pushState({}, '', `/web/conversations/${id}`);
+      render();
+    }
+    function route() {
+      if (location.pathname.endsWith('/conversations/new')) {
+        document.getElementById('main').innerHTML = `<mw-contact-chips-input><input></mw-contact-chips-input><div id="sug"></div>`;
+        const input = document.querySelector('mw-contact-chips-input input');
+        input.addEventListener('input', () => {
+          const value = input.value;
+          const isNumber = /^[\d\s()+\-.]+$/.test(value);
+          const digits = value.replace(/\D/g, '');
+          const found = contacts.filter((c) =>
+            isNumber ? c.number.replace(/\D/g, '').includes(digits) : c.name.toLowerCase().includes(value.toLowerCase())
+          );
+          const sug = document.getElementById('sug');
+          sug.innerHTML =
+            (isNumber ? `<mw-contact-selector-button><button>Send to ${value}</button></mw-contact-selector-button>` : '') +
+            (window.__fixtureOnlySendToRow ? [] : found).map((c, i) => `<mw-contact-list-item data-i="${i}"><button><div>${c.name}</div><div>${c.number}</div></button></mw-contact-list-item>`).join('');
+          sug.querySelector('mw-contact-selector-button button')?.addEventListener('click', () => {
+            const known = contacts.find((c) => c.number.replace(/\D/g, '').endsWith(digits));
+            openNew(window.__fixtureOpensOther ? 'Someone Else' : known && window.__fixtureNumberShowsContact ? known.name : value);
+          });
+          sug.querySelectorAll('mw-contact-list-item').forEach((el) =>
+            el.querySelector('button').addEventListener('click', () => openNew(found[Number(el.dataset.i)].name))
+          );
+        });
+        return;
+      }
+      render();
+    }
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a[href]');
+      if (!a) return;
+      e.preventDefault();
+      history.pushState({}, '', a.getAttribute('href'));
+      route();
+    });
+    window.addEventListener('popstate', route);
+    window.simulateIncoming = (id, text) => { convs[id].msgs.push({ id: 'in' + Date.now(), out: false, text }); convs[id].unread = true; render(); };
+    route();
+  </script>
+</body>
+</html>

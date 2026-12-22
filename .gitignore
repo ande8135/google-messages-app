@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+dist/
+*.app
+node_modules/
+.DS_Store

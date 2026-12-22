@@ -1,0 +1,33 @@
+/*
+ * Light-touch macOS styling for the raw Google Messages web view
+ * (pairing screen and View ▸ Show Google Messages Web).
+ * Scoped under html.relay-theme so it can be switched off in Settings.
+ */
+html.relay-theme body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+html.relay-theme mws-message-wrapper[is-outgoing="true"] .text-msg-container {
+  background: linear-gradient(180deg, #2a93ff 0%, #0a7aff 100%) !important;
+  color: #fff !important;
+  border-radius: 18px !important;
+}
+
+html.relay-theme mws-message-wrapper[is-outgoing="false"] .text-msg-container {
+  border-radius: 18px !important;
+}
+
+html.relay-theme ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html.relay-theme ::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.35);
+  border-radius: 4px;
+}
+
+html.relay-theme ::-webkit-scrollbar-track {
+  background: transparent;
+}
