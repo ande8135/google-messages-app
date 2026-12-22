@@ -6,7 +6,7 @@ struct ConversationHeader: View {
     let conversation: Conversation
 
     /// How far the header reaches below the title bar; the thread is inset by this much.
-    static let overhang: CGFloat = 18
+    static let overhang: CGFloat = 26
 
     var body: some View {
         VStack(spacing: -5) {
@@ -20,7 +20,7 @@ struct ConversationHeader: View {
                 .glassSurface(in: Capsule())
                 .zIndex(1)
         }
-        .padding(.top, 4)
+        .padding(.top, 12)
         .padding(.horizontal, 60)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
@@ -40,7 +40,7 @@ struct ConversationHeader: View {
             ],
             startPoint: .top, endPoint: .bottom
         )
-        .frame(height: 96)
+        .frame(height: 104)
         .accessibilityHidden(true)
     }
 }
