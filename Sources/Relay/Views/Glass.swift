@@ -39,6 +39,22 @@ extension View {
         #endif
     }
 
+    /// Before macOS 26, a shade behind the detail's title bar starts a few points left of
+    /// the sidebar's edge below it, so it is hidden. On macOS 26 the system's toolbar
+    /// background is what fades scrolled content out, so it must stay.
+    @ViewBuilder
+    func hidingToolbarBackgroundBeforeTahoe() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            self
+        } else {
+            toolbarBackground(.hidden, for: .windowToolbar)
+        }
+        #else
+        toolbarBackground(.hidden, for: .windowToolbar)
+        #endif
+    }
+
     /// A toolbar button at the trailing edge. With no title or centered item to push it
     /// there, macOS 26 needs an explicit flexible space.
     @ViewBuilder

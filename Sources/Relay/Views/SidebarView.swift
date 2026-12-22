@@ -41,6 +41,9 @@ struct SidebarView: View {
             Text("Google Messages moves it to its trash and takes it out of your conversation list.")
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SidebarSearchField(text: $store.searchText)
+        }
         // A legacy (always-shown) scroller widens the list past the sidebar's toolbar
         // area so their colors don't line up; trackpad and wheel scrolling still work.
         .scrollIndicators(.never)

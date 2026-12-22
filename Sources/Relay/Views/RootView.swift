@@ -85,9 +85,7 @@ struct MainSplitView: View {
                         .padding(.top, showsHeader ? ConversationHeader.overhang + 14 : 8)
                 }
             }
-            // No separate shade (and line) behind the detail's title bar: it would start a few
-            // points left of where the sidebar's edge is drawn below it, and the two never line up.
-            .toolbarBackground(.hidden, for: .windowToolbar)
+            .hidingToolbarBackgroundBeforeTahoe()
             .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea())
             // Leading edge of the detail column, where Apple Messages has it.
             .toolbar {
@@ -101,7 +99,6 @@ struct MainSplitView: View {
                 }
             }
         }
-        .searchable(text: $store.searchText, placement: .sidebar, prompt: "Search")
         .overlay {
             if let viewer = store.imageViewer {
                 ImageViewerOverlay(viewer: viewer)
