@@ -93,6 +93,17 @@ On first launch:
 3. Relay switches to its native interface once your conversations load. The session
    is saved, so you won't need to pair again.
 
+### Releases
+
+Publishing a GitHub release with a tag such as `v1.0.0` runs
+[`release.yml`](.github/workflows/release.yml), which tests, builds a universal
+`Relay-1.0.0.dmg` and attaches it to the release. To build one locally, run
+`RELAY_VERSION=1.0.0 ./scripts/build-app.sh --universal --dmg`.
+
+The app is signed ad hoc and not notarized, so macOS blocks the first launch of a
+downloaded copy. Open it once, then go to **System Settings ▸ Privacy & Security**
+and click **Open Anyway**.
+
 To develop in Xcode, run `open Package.swift`. Notifications need the bundled app
 (`build-app.sh`), because `swift run` has no bundle identifier.
 

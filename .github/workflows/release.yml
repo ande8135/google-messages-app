@@ -1,0 +1,56 @@
+name: Release
+
+# Publishing a GitHub release builds Relay-<version>.dmg and attaches it to that release.
+# Manual runs, and pull requests that touch the packaging, only build it, as a downloadable artifact.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/build-app.sh
+
+permissions:
+  contents: write # to attach the DMG to the release
+
+jobs:
+  dmg:
+    runs-on: macos-26 # Xcode 26, needed for the Liquid Glass UI
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the build number is the commit count
+
+      - name: Set version from the release tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#v}"
+          version="${version:-0.0.0}" # no tag: a manual or pull request build
+          if [[ ! $version =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Release tag must look like v1.2.3, got '$TAG'"
+            exit 1
+          fi
+          echo "RELAY_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: swift test
+
+      - name: Build DMG
+        run: ./scripts/build-app.sh --universal --dmg
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" "dist/Relay-$RELAY_VERSION.dmg" --clobber
+
+      - name: Keep as a build artifact
+        if: github.event_name != 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Relay-dmg
+          path: dist/*.dmg
+          if-no-files-found: error
