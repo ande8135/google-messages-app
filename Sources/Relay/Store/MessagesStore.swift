@@ -32,6 +32,8 @@ final class MessagesStore {
     @ObservationIgnored private var pendingAttachmentURLs: [String: [URL]] = [:]
     /// Conversations with a send in progress (a second Return mustn't start another).
     private(set) var sendingTo: Set<String> = []
+    /// How many attach operations are running per conversation.
+    private(set) var attachingTo: [String: Int] = [:]
     var errorMessage: String?
     /// The in-app photo viewer, when open.
     var imageViewer: ImageViewerState?
@@ -396,7 +398,8 @@ final class MessagesStore {
     // MARK: - Sending
 
     func sendDraft() async {
-        guard let id = selectedID, !sendingTo.contains(id) else { return }
+        // Sending before the files are in Google's box would be refused.
+        guard let id = selectedID, !sendingTo.contains(id), attachingTo[id] == nil else { return }
         let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = pendingAttachments[id]?.count ?? 0
         guard !text.isEmpty || attachments > 0 else { return }
@@ -638,10 +641,41 @@ final class MessagesStore {
         Task { await attach(urls, to: id) }
     }
 
+    /// Attaches copied files or images to the conversation. False if the clipboard
+    /// holds neither, so it should paste as text.
+    func pasteAttachments(to conversationID: String) -> Bool {
+        let urls = pastedFiles()
+        guard !urls.isEmpty else { return false }
+        Task { await attach(urls, to: conversationID) }
+        return true
+    }
+
+    /// The same for a message that has no conversation yet: the files wait until you send.
+    func pasteIntoNewMessage() -> Bool {
+        guard newMessage != nil, !isStartingNew else { return false }
+        let urls = pastedFiles()
+        newMessage?.files.append(contentsOf: urls)
+        return !urls.isEmpty
+    }
+
+    private func pastedFiles() -> [URL] {
+        do {
+            return try PasteboardAttachments.files(from: .general)
+        } catch {
+            showError("Couldn’t paste that image: \(error.localizedDescription)")
+            return []
+        }
+    }
+
     /// Puts files into Google's box for the conversation. True if all of them went in.
     @discardableResult
     func attach(_ urls: [URL], to conversationID: String? = nil) async -> Bool {
         guard let id = conversationID ?? selectedID, !urls.isEmpty else { return false }
+        attachingTo[id, default: 0] += 1
+        defer {
+            let remaining = attachingTo[id, default: 1] - 1
+            attachingTo[id] = remaining > 0 ? remaining : nil
+        }
         // Read from disk off the main thread: these can be large.
         let (files, tooLarge) = await Task.detached(priority: .userInitiated) { () -> ([OutgoingFile], [String]) in
             let maxBytes = 100 * 1024 * 1024

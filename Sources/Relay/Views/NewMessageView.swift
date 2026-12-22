@@ -75,6 +75,9 @@ struct NewMessageView: View {
         }
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear { isFocused = true }
+        .background {
+            PasteCatcher { isFocused && store.pasteIntoNewMessage() }
+        }
     }
 
     private func send() {

@@ -37,7 +37,13 @@ struct ComposerView: View {
 
                     MessageField(placeholder: canSend ? "Text Message" : "Connecting…", text: draft,
                                  isFocused: $isFocused, onSubmit: send) {
-                        if hasContent {
+                        if store.attachingTo[conversationID] != nil {
+                            ProgressView()
+                                .controlSize(.small)
+                                .padding(.trailing, 6)
+                                .padding(.bottom, 8)
+                                .accessibilityLabel("Attaching")
+                        } else if hasContent {
                             SendButton(action: send)
                                 .transition(.scale.combined(with: .opacity))
                         }
@@ -51,6 +57,11 @@ struct ComposerView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .onAppear { isFocused = true }
+        .background {
+            PasteCatcher {
+                isFocused && canSend && store.imageViewer == nil && store.pasteAttachments(to: conversationID)
+            }
+        }
     }
 
     private func send() {

@@ -57,7 +57,8 @@ own app, not as a browser tab.
 - Group chats show who sent each message
 - Reactions show as small emoji badges on the message's corner, with counts. Hover or
   click a badge to see who reacted
-- Send with Return. Attach with **+**, ⇧⌘A, or by dragging files onto the conversation
+- Send with Return. Attach with **+**, ⇧⌘A, by dragging files onto the conversation, or by
+  pasting (⌘V) copied images or files into the message field
 - New conversation (⌘N) by contact name or phone number
 - Native notifications grouped per conversation, with **Reply** and **Mark as Read**
   actions. They aren't shown for the conversation you're looking at, and they're

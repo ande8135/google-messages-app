@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Relay
 
@@ -137,6 +138,50 @@ final class ConversationSearchTests: XCTestCase {
         XCTAssertEqual(ids(matching: "alex"), ["1"])
         XCTAssertEqual(ids(matching: "LUNCH"), ["2"])
         XCTAssertEqual(ids(matching: "zebra"), [])
+    }
+}
+
+@MainActor
+final class PasteboardAttachmentsTests: XCTestCase {
+    private let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A])
+
+    private func files(for contents: [NSPasteboard.PasteboardType: Data]) throws -> [URL] {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let item = NSPasteboardItem()
+        for (type, data) in contents { item.setData(data, forType: type) }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return try PasteboardAttachments.files(from: pasteboard, savingImagesIn: directory)
+    }
+
+    func testCopiedImageBecomesAFileWithTheSameBytes() throws {
+        let urls = try files(for: [.png: png])
+        XCTAssertEqual(urls.map(\.pathExtension), ["png"])
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(urls.first)), png)
+    }
+
+    func testTextPastesAsTextEvenWithAPictureOfIt() throws {
+        XCTAssertEqual(try files(for: [.string: Data("Quarterly totals".utf8)]), [])
+        XCTAssertEqual(try files(for: [.string: Data("Quarterly totals".utf8), .png: png]), [])
+    }
+
+    func testBrowserImageCopyWithItsAddressAttachesTheImage() throws {
+        let address = Data("https://example.com/cat.png".utf8)
+        XCTAssertEqual(try files(for: [.string: address, .png: png]).count, 1)
+    }
+
+    func testTIFFIsConvertedToPNG() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let urls = try files(for: [.tiff: XCTUnwrap(bitmap.tiffRepresentation)])
+        let written = try Data(contentsOf: XCTUnwrap(urls.first))
+        XCTAssertEqual(MessagesStore.fileExtension(for: written), "png")
     }
 }
 
