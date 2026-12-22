@@ -30,24 +30,17 @@ struct ConversationView: View {
             loadURLs(from: providers, into: conversation.id)
             return true
         }
+        // Drawn up into the title bar. It takes no clicks, so the window still drags there.
+        .overlay {
+            ConversationHeader(conversation: conversation)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
+        }
         .navigationTitle(conversation.name)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    AvatarView(name: conversation.name, url: conversation.avatarURL, isGroup: conversation.isGroup, size: 24)
-                    Text(conversation.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    store.showWebInterface = true
-                } label: {
-                    Label("Show in Google Messages", systemImage: "globe")
-                }
-                .help("Show this conversation in Google Messages Web (reactions, details, calls)")
-            }
+        .trailingToolbarButton("Show in Google Messages", systemImage: "globe",
+                               help: "Show this conversation in Google Messages Web (reactions, details, calls)") {
+            store.showWebInterface = true
         }
     }
 
@@ -135,7 +128,8 @@ struct MessageListView: View {
                         })
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 12 + ConversationHeader.overhang)
+                .padding(.bottom, 12)
                 .animation(.easeOut(duration: 0.2), value: typing)
             }
             .overlay(alignment: .bottomTrailing) {
@@ -146,9 +140,8 @@ struct MessageListView: View {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 13, weight: .semibold))
                             .frame(width: 32, height: 32)
-                            .background(.regularMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor)))
-                            .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                            .contentShape(Circle())
+                            .glassSurface(in: Circle(), interactive: true)
                     }
                     .buttonStyle(.plain)
                     .help("Jump to the latest message")

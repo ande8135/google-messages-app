@@ -40,78 +40,38 @@ struct NewMessageView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack(alignment: .leading, spacing: 8) {
-                if !files.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(Array(files.enumerated()), id: \.offset) { index, url in
-                                HStack(spacing: 4) {
-                                    Label(url.lastPathComponent, systemImage: "paperclip").lineLimit(1)
-                                    Button {
+            GlassGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !files.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Array(files.enumerated()), id: \.offset) { index, url in
+                                    AttachmentChip(name: url.lastPathComponent) {
                                         store.newMessage?.files.remove(at: index)
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("Remove \(url.lastPathComponent)")
                                 }
-                                .font(.system(size: 11))
-                                .padding(.leading, 8)
-                                .padding(.trailing, 5)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(.quaternary))
                             }
                         }
+                        .padding(.leading, 40)
                     }
-                    .padding(.leading, 40)
-                }
 
-                HStack(alignment: .bottom, spacing: 8) {
-                    Button(action: addFiles) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28, height: 28)
-                            .background(Circle().fill(.quaternary))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Attach photos or files")
+                    HStack(alignment: .bottom, spacing: 8) {
+                        ComposerButton(title: "Attach photos or files", systemImage: "plus", action: addFiles)
 
-                    HStack(alignment: .bottom, spacing: 4) {
-                        TextField("Text Message", text: text, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(Theme.messageFont)
-                            .lineLimit(1...8)
-                            .focused($isFocused)
-                            .onSubmit(send)
-                            .padding(.vertical, 6)
-
-                        if store.isStartingNew {
-                            ProgressView().controlSize(.small).padding(.trailing, 6).padding(.bottom, 6)
-                        } else if hasContent {
-                            Button(action: send) {
-                                Image(systemName: "arrow.up.circle.fill")
-                                    .font(.system(size: 22))
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, Theme.outgoingBubble)
+                        MessageField(placeholder: "Text Message", text: text, isFocused: $isFocused, onSubmit: send) {
+                            if store.isStartingNew {
+                                ProgressView().controlSize(.small).padding(.trailing, 6).padding(.bottom, 8)
+                            } else if hasContent {
+                                SendButton(action: send)
                             }
-                            .buttonStyle(.plain)
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .help("Send")
                         }
+
+                        EmojiButton(isFocused: $isFocused)
                     }
-                    .padding(.leading, 12)
-                    .padding(.trailing, 3)
-                    .padding(.vertical, 1)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-                    )
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.bar)
         }
         .background(Color(nsColor: .textBackgroundColor))
         .onAppear { isFocused = true }

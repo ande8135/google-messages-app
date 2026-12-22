@@ -16,6 +16,7 @@ final class MessagesStore {
     private(set) var selectedID: String?
 
     var searchText = ""
+    var showsUnreadOnly = false
     var showWebInterface = false
     var isComposingNew = false
     var drafts: [String: String] = [:] {
@@ -127,6 +128,15 @@ final class MessagesStore {
     }
 
     var filteredConversations: [Conversation] {
+        // The open conversation stays listed after reading it, so it doesn't vanish under you.
+        let listed = showsUnreadOnly
+            ? conversations.filter { $0.id == selectedID || isUnread($0) }
+            : conversations
+        return Self.matching(searchText, in: listed)
+    }
+
+    /// Conversations whose name or last message contains the search text.
+    nonisolated static func matching(_ searchText: String, in conversations: [Conversation]) -> [Conversation] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return conversations }
         return conversations.filter {
