@@ -95,10 +95,13 @@ On first launch:
 
 ### Releases
 
-Publishing a GitHub release with a tag such as `v1.0.0` runs
-[`release.yml`](.github/workflows/release.yml), which tests, builds a universal
-`Relay-1.0.0.dmg` and attaches it to the release. To build one locally, run
-`RELAY_VERSION=1.0.0 ./scripts/build-app.sh --universal --dmg`.
+To build the file to attach to a GitHub release (needs full Xcode):
+
+```zsh
+./scripts/release.sh 1.0.0
+```
+
+This runs `swift test` and builds a universal `dist/Relay-1.0.0.dmg`.
 
 The app is signed ad hoc and not notarized, so macOS blocks the first launch of a
 downloaded copy. Open it once, then go to **System Settings ▸ Privacy & Security**
